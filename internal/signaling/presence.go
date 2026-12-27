@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"fto/internal/crypto"
 )
 
@@ -167,6 +169,10 @@ func (s *SignalServer) handlePresence(w http.ResponseWriter, r *http.Request) {
 			if id == "" {
 				continue
 			}
+			if subs := s.peerSubs[id]; len(subs) > 0 {
+				out = append(out, subs[len(subs)-1].presence)
+				continue
+			}
 			if e, ok := s.presence[id]; ok && now.Before(e.ExpiresAt) {
 				out = append(out, *e)
 			}
@@ -204,10 +210,56 @@ func (s *SignalServer) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.ExpiresAt = time.Now().Add(connectRequestTTL)
-	s.mu.Lock()
-	s.inbox[targetID] = append(s.inbox[targetID], &req)
-	s.mu.Unlock()
+	s.mu.RLock()
+	subs := append([]*peerWSConn(nil), s.peerSubs[targetID]...)
+	s.mu.RUnlock()
+	delivered := false
+	if len(subs) > 0 {
+		if raw, merr := json.Marshal(&req); merr == nil {
+			for _, sub := range subs {
+				wctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+				werr := sub.conn.Write(wctx, websocket.MessageText, raw)
+				cancel()
+				if werr == nil {
+					delivered = true
+				}
+			}
+		}
+	}
+	if !delivered {
+		s.mu.Lock()
+		s.inbox[targetID] = append(s.inbox[targetID], &req)
+		s.mu.Unlock()
+	}
 	w.WriteHeader(http.StatusCreated)
+}
+
+func verifyInboxAuth(r *http.Request, peerID string) (string, int, string) {
+	hdrPeer := r.Header.Get("X-FTO-Peer-ID")
+	hdrPub := r.Header.Get("X-FTO-Public-Key")
+	hdrTS := r.Header.Get("X-FTO-Timestamp")
+	hdrSig := r.Header.Get("X-FTO-Signature")
+	if hdrPeer != peerID || hdrPub == "" || hdrTS == "" || hdrSig == "" {
+		return "", http.StatusUnauthorized, "unauthorized"
+	}
+	tsInt, err := strconv.ParseInt(hdrTS, 10, 64)
+	if err != nil {
+		return "", http.StatusBadRequest, "invalid timestamp"
+	}
+	now := time.Now()
+	ts := time.Unix(tsInt, 0)
+	if now.Sub(ts) > maxClockSkew || ts.Sub(now) > maxClockSkew {
+		return "", http.StatusUnauthorized, "stale timestamp"
+	}
+	pubBytes, err := base64.RawURLEncoding.DecodeString(hdrPub)
+	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+		return "", http.StatusUnauthorized, "invalid public key"
+	}
+	sigBytes, err := base64.RawURLEncoding.DecodeString(hdrSig)
+	if err != nil || !crypto.VerifySignature(ed25519.PublicKey(pubBytes), InboxSignPayload(peerID, tsInt), sigBytes) {
+		return "", http.StatusUnauthorized, "invalid signature"
+	}
+	return hdrPub, http.StatusOK, ""
 }
 
 func (s *SignalServer) handleInbox(w http.ResponseWriter, r *http.Request) {
@@ -220,35 +272,11 @@ func (s *SignalServer) handleInbox(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid peer id", http.StatusBadRequest)
 		return
 	}
-	hdrPeer := r.Header.Get("X-FTO-Peer-ID")
-	hdrPub := r.Header.Get("X-FTO-Public-Key")
-	hdrTS := r.Header.Get("X-FTO-Timestamp")
-	hdrSig := r.Header.Get("X-FTO-Signature")
-	if hdrPeer != peerID || hdrPub == "" || hdrTS == "" || hdrSig == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	tsInt, err := strconv.ParseInt(hdrTS, 10, 64)
-	if err != nil {
-		http.Error(w, "invalid timestamp", http.StatusBadRequest)
+	if _, status, errMsg := verifyInboxAuth(r, peerID); errMsg != "" {
+		http.Error(w, errMsg, status)
 		return
 	}
 	now := time.Now()
-	ts := time.Unix(tsInt, 0)
-	if now.Sub(ts) > maxClockSkew || ts.Sub(now) > maxClockSkew {
-		http.Error(w, "stale timestamp", http.StatusUnauthorized)
-		return
-	}
-	pubBytes, err := base64.RawURLEncoding.DecodeString(hdrPub)
-	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
-		http.Error(w, "invalid public key", http.StatusUnauthorized)
-		return
-	}
-	sigBytes, err := base64.RawURLEncoding.DecodeString(hdrSig)
-	if err != nil || !crypto.VerifySignature(ed25519.PublicKey(pubBytes), InboxSignPayload(peerID, tsInt), sigBytes) {
-		http.Error(w, "invalid signature", http.StatusUnauthorized)
-		return
-	}
 
 	s.mu.Lock()
 	queued := s.inbox[peerID]

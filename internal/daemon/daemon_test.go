@@ -3,8 +3,12 @@ package daemon
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +17,7 @@ import (
 	"fto/internal/config"
 	"fto/internal/crypto"
 	"fto/internal/peers"
+	"fto/internal/signaling"
 )
 
 func TestDaemonPairingAutoAcceptInboxAndRejectUntrusted(t *testing.T) {
@@ -175,5 +180,163 @@ func TestDaemonPairingAutoAcceptInboxAndRejectUntrusted(t *testing.T) {
 		case <-dialCtx.Done():
 			t.Fatal("expected untrusted peer connection to be closed by server")
 		}
+	}
+}
+
+func TestDaemonZeroSignalRequestsWhenNoSavedPeers(t *testing.T) {
+	sigSrv := signaling.NewSignalServer(":0", 10*time.Second)
+	defer sigSrv.Shutdown(context.Background())
+
+	var totalHits atomic.Int64
+	var wsHits atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalHits.Add(1)
+		if strings.HasPrefix(r.URL.Path, "/v1/ws/") {
+			wsHits.Add(1)
+		}
+		sigSrv.Handler().ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	dir := t.TempDir()
+	cfg := config.DaemonConfig{
+		DeviceName:   "idle-node",
+		ListenPort:   0,
+		OutputDir:    filepath.Join(dir, "downloads"),
+		Policy:       config.PolicyAsk,
+		Discoverable: false,
+		EnableLAN:    false,
+		EnableNATMap: false,
+		SignalURL:    ts.URL,
+	}
+
+	d, err := New(dir, cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := d.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer d.Close()
+
+	time.Sleep(400 * time.Millisecond)
+	if totalHits.Load() != 0 {
+		t.Fatalf("expected 0 signal requests with empty peers.json, got %d", totalHits.Load())
+	}
+
+	remoteID, err := crypto.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := peers.EncodePairTicket(peers.PairTicket{
+		Name:        "remote-peer",
+		Fingerprint: remoteID.FingerprintBase64(),
+		PublicKey:   remoteID.PublicKeyBase64(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := NewClient(dir)
+	trusted, err := cli.TrustPeer(ctx, TrustRequest{Ticket: ticket})
+	if err != nil {
+		t.Fatalf("TrustPeer: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if wsHits.Load() >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if wsHits.Load() < 1 {
+		t.Fatalf("expected daemon to open /v1/ws after trusting peer, got wsHits=%d totalHits=%d", wsHits.Load(), totalHits.Load())
+	}
+
+	if err := cli.RemovePeer(ctx, trusted.ID); err != nil {
+		t.Fatalf("RemovePeer: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	before := totalHits.Load()
+	time.Sleep(250 * time.Millisecond)
+	if totalHits.Load() != before {
+		t.Fatalf("expected no further signal requests after removing last peer")
+	}
+}
+
+func TestDaemonOnDemandPresenceLookupOnPeersAndSend(t *testing.T) {
+	sigSrv := signaling.NewSignalServer(":0", 10*time.Second)
+	defer sigSrv.Shutdown(context.Background())
+
+	var presenceGets atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/presence" && r.Method == http.MethodGet {
+			presenceGets.Add(1)
+		}
+		sigSrv.Handler().ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	dir := t.TempDir()
+	cfg := config.DaemonConfig{
+		DeviceName:   "lookup-node",
+		ListenPort:   0,
+		OutputDir:    filepath.Join(dir, "downloads"),
+		Policy:       config.PolicyAsk,
+		Discoverable: false,
+		EnableLAN:    false,
+		EnableNATMap: false,
+		SignalURL:    ts.URL,
+	}
+
+	d, err := New(dir, cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := d.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer d.Close()
+
+	remoteID, err := crypto.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := peers.EncodePairTicket(peers.PairTicket{
+		Name:        "remote-b",
+		Fingerprint: remoteID.FingerprintBase64(),
+		PublicKey:   remoteID.PublicKeyBase64(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := NewClient(dir)
+	if _, err := cli.TrustPeer(ctx, TrustRequest{Ticket: ticket}); err != nil {
+		t.Fatalf("TrustPeer: %v", err)
+	}
+
+	time.Sleep(250 * time.Millisecond)
+	if presenceGets.Load() != 0 {
+		t.Fatalf("expected 0 background GET /v1/presence requests, got %d", presenceGets.Load())
+	}
+
+	if _, err := cli.Peers(ctx); err != nil {
+		t.Fatalf("Peers: %v", err)
+	}
+	if presenceGets.Load() != 1 {
+		t.Fatalf("expected 1 on-demand GET /v1/presence on Peers(), got %d", presenceGets.Load())
+	}
+
+	src := filepath.Join(dir, "x.txt")
+	_ = os.WriteFile(src, []byte("hi"), 0o644)
+	sendCtx, sendCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	_, _ = cli.Send(sendCtx, SendRequest{To: "remote-b", Paths: []string{src}})
+	sendCancel()
+	if presenceGets.Load() < 2 {
+		t.Fatalf("expected on-demand GET /v1/presence on SendToPeer, got %d", presenceGets.Load())
 	}
 }

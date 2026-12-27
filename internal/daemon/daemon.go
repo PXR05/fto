@@ -50,19 +50,20 @@ type Daemon struct {
 	mapper   nat.PortMapper
 	natLease *nat.Lease
 
-	lan *discovery.LANDiscovery
-	wan *discovery.WANDiscovery
+	lan      *discovery.LANDiscovery
+	registry *discovery.Registry
 
 	ipcLn   net.Listener
 	ipcInfo IPCInfo
 
-	mu        sync.Mutex
-	inbox     map[string]*pendingInbox
-	startedAt time.Time
-	stopOnce  sync.Once
-	stopCh    chan struct{}
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
+	mu               sync.Mutex
+	inbox            map[string]*pendingInbox
+	peerStoreChanged chan struct{}
+	startedAt        time.Time
+	stopOnce         sync.Once
+	stopCh           chan struct{}
+	cancel           context.CancelFunc
+	wg               sync.WaitGroup
 }
 
 func New(configDir string, cfg config.DaemonConfig) (*Daemon, error) {
@@ -85,9 +86,10 @@ func New(configDir string, cfg config.DaemonConfig) (*Daemon, error) {
 		cfg:       cfg,
 		identity:  id,
 		store:     store,
-		mapper:    mapper,
-		inbox:     make(map[string]*pendingInbox),
-		stopCh:    make(chan struct{}),
+		mapper:           mapper,
+		inbox:            make(map[string]*pendingInbox),
+		peerStoreChanged: make(chan struct{}, 1),
+		stopCh:           make(chan struct{}),
 	}, nil
 }
 
@@ -130,6 +132,7 @@ func (d *Daemon) Start(parentCtx context.Context) error {
 		}()
 	}
 
+	var providers []discovery.Provider
 	if d.cfg.EnableLAN {
 		d.lan = discovery.NewLANDiscovery(discovery.LANDiscoveryOptions{
 			Port:         d.cfg.LANDiscoveryPort,
@@ -145,23 +148,31 @@ func (d *Daemon) Start(parentCtx context.Context) error {
 		})
 		if err := d.lan.Start(ctx); err != nil {
 			d.lan = nil
+		} else {
+			providers = append(providers, d.lan)
 		}
 	}
-
-	d.wan = discovery.NewWANDiscovery(discovery.WANDiscoveryOptions{
-		Identity:    d.identity,
-		DeviceName:  d.cfg.DeviceName,
-		Store:       d.store,
-		LAN:         d.lan,
-		SignalURL:   d.cfg.SignalURL,
-		ListenAddrs: d.listenAddrs,
-		OnPeerOnline: func(info discovery.PeerInfo) {
-			if _, ok := d.store.GetByFingerprint(info.Fingerprint); ok {
-				_ = d.store.UpdateLastSeen(info.Fingerprint, info.Addrs, info.LastSeen)
-			}
-		},
-	})
-	d.wan.Start(ctx)
+	if d.lan != nil {
+		direct := discovery.NewDirectProvider(discovery.DirectProviderOptions{
+			Store: d.store,
+			LAN:   d.lan,
+		})
+		_ = direct.Start(ctx)
+		providers = append(providers, direct)
+	}
+	if d.cfg.SignalURL != "" {
+		sigProv := discovery.NewSignalProvider(discovery.SignalProviderOptions{
+			SignalURL: d.cfg.SignalURL,
+			OnPeerOnline: func(info discovery.PeerInfo) {
+				if _, ok := d.store.GetByFingerprint(info.Fingerprint); ok {
+					_ = d.store.UpdateLastSeen(info.Fingerprint, info.Addrs, info.LastSeen)
+				}
+			},
+		})
+		_ = sigProv.Start(ctx)
+		providers = append(providers, sigProv)
+	}
+	d.registry = discovery.NewRegistry(providers...)
 
 	ipcLn, ipcInfo, err := startIPCServer(d.configDir, d.ipcHandler())
 	if err != nil {
@@ -176,7 +187,7 @@ func (d *Daemon) Start(parentCtx context.Context) error {
 
 	if d.cfg.SignalURL != "" {
 		d.wg.Add(1)
-		go d.signalInboxLoop(ctx)
+		go d.signalPeerLoop(ctx)
 	}
 
 	return nil
@@ -208,10 +219,9 @@ func (d *Daemon) Close() error {
 			_ = d.ipcLn.Close()
 			removeIPCFiles(d.configDir, d.ipcInfo)
 		}
-		if d.wan != nil {
-			d.wan.Close()
-		}
-		if d.lan != nil {
+		if d.registry != nil {
+			_ = d.registry.Close()
+		} else if d.lan != nil {
 			_ = d.lan.Close()
 		}
 		if d.listener != nil {
@@ -347,55 +357,203 @@ func (d *Daemon) receiveFromPeer(ctx context.Context, peer peers.Peer, sess tran
 	_, _ = transfer.NewReceiver(tcfg, approve, nil).Receive(ctx, sess, expectedToken)
 }
 
-func (d *Daemon) signalInboxLoop(ctx context.Context) {
+func (d *Daemon) notifyPeerStoreChanged() {
+	select {
+	case d.peerStoreChanged <- struct{}{}:
+	default:
+	}
+}
+
+func (d *Daemon) signalPeerLoop(ctx context.Context) {
 	defer d.wg.Done()
 	sig := signaling.NewHTTPSignaler(d.cfg.SignalURL)
 	defer sig.Close()
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
+
+	backoff := time.Second
+	const maxBackoff = 30 * time.Second
 
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if len(d.store.List()) == 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-d.stopCh:
+				return
+			case <-d.peerStoreChanged:
+				backoff = time.Second
+				continue
+			}
+		}
+
+		wsCtx, wsCancel := context.WithCancel(ctx)
+		watchDone := make(chan struct{})
+		go func() {
+			defer close(watchDone)
+			for {
+				select {
+				case <-wsCtx.Done():
+					return
+				case <-d.peerStoreChanged:
+					if len(d.store.List()) == 0 {
+						wsCancel()
+						return
+					}
+				}
+			}
+		}()
+
+		started := time.Now()
+		err := sig.WatchPeer(wsCtx, d.identity, d.cfg.DeviceName, d.listenAddrs(), func(req signaling.ConnectRequest) {
+			d.handleConnectRequest(ctx, req)
+		})
+		wsCancel()
+		<-watchDone
+
+		if ctx.Err() != nil {
+			return
+		}
+		if len(d.store.List()) == 0 {
+			backoff = time.Second
+			continue
+		}
+		if errors.Is(err, signaling.ErrWebSocketUnsupported) {
+			d.runSignalHTTPFallback(ctx, sig)
+			backoff = time.Second
+			continue
+		}
+		if time.Since(started) > 30*time.Second {
+			backoff = time.Second
+		}
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-d.stopCh:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if backoff < maxBackoff {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
+	}
+}
+
+func (d *Daemon) runSignalHTTPFallback(ctx context.Context, sig *signaling.HTTPSignaler) {
+	register := func() {
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_ = sig.RegisterPresence(rctx, d.identity, d.cfg.DeviceName, d.listenAddrs())
+		cancel()
+	}
+	poll := func() {
+		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		reqs, err := sig.PollConnectRequests(pctx, d.identity)
+		cancel()
+		if err != nil {
+			return
+		}
+		for _, req := range reqs {
+			d.handleConnectRequest(ctx, req)
+		}
+	}
+
+	register()
+	poll()
+	regTicker := time.NewTicker(30 * time.Second)
+	pollTicker := time.NewTicker(10 * time.Second)
+	defer regTicker.Stop()
+	defer pollTicker.Stop()
+
+	for {
+		if len(d.store.List()) == 0 {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-d.stopCh:
 			return
-		case <-ticker.C:
+		case <-d.peerStoreChanged:
 			if len(d.store.List()) == 0 {
-				continue
+				return
 			}
-			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			reqs, err := sig.PollConnectRequests(pctx, d.identity)
-			cancel()
+		case <-regTicker.C:
+			register()
+		case <-pollTicker.C:
+			poll()
+		}
+	}
+}
+
+func (d *Daemon) handleConnectRequest(ctx context.Context, req signaling.ConnectRequest) {
+	peer, ok := d.store.GetByFingerprint(req.FromPeerID)
+	if !ok || !peer.Trusted || req.Offer == nil {
+		return
+	}
+	d.wg.Add(1)
+	go func(p peers.Peer, cr signaling.ConnectRequest) {
+		defer d.wg.Done()
+		var codeOrOffer string
+		if cr.Code != "" && d.cfg.SignalURL != "" {
+			codeOrOffer = cr.Code
+		} else {
+			encoded, err := signaling.EncodeOffer(cr.Offer)
 			if err != nil {
-				continue
+				return
 			}
-			for _, req := range reqs {
-				peer, ok := d.store.GetByFingerprint(req.FromPeerID)
-				if !ok || !peer.Trusted || req.Offer == nil {
-					continue
-				}
-				d.wg.Add(1)
-				go func(p peers.Peer, cr signaling.ConnectRequest) {
-					defer d.wg.Done()
-					encoded, err := signaling.EncodeOffer(cr.Offer)
-					if err != nil {
-						return
-					}
-					tcfg := config.Default()
-					tcfg.SignalURL = d.cfg.SignalURL
-					tcfg.OutputDir = d.cfg.OutputDir
-					conn := transport.NewPeerConnector(tcfg, d.mapper)
-					sess, tok, err := conn.JoinSession(ctx, encoded, nil)
-					if err != nil {
-						return
-					}
-					defer sess.Close()
-					d.receiveFromPeer(ctx, p, sess, tok)
-				}(peer, req)
+			codeOrOffer = encoded
+		}
+		tcfg := config.Default()
+		tcfg.SignalURL = d.cfg.SignalURL
+		tcfg.OutputDir = d.cfg.OutputDir
+		conn := transport.NewPeerConnector(tcfg, d.mapper)
+		sess, tok, err := conn.JoinSession(ctx, codeOrOffer, nil)
+		if err != nil {
+			return
+		}
+		defer sess.Close()
+		d.receiveFromPeer(ctx, p, sess, tok)
+	}(peer, req)
+}
+
+func (d *Daemon) refreshWANPeers(ctx context.Context, targetIDs []string) {
+	if d.registry == nil {
+		return
+	}
+	liveLAN := make(map[string]bool)
+	if d.lan != nil {
+		for _, p := range d.lan.Peers() {
+			liveLAN[p.ID] = true
+		}
+	}
+	var ids []string
+	if len(targetIDs) > 0 {
+		for _, id := range targetIDs {
+			if id != "" && !liveLAN[id] {
+				ids = append(ids, id)
+			}
+		}
+	} else {
+		for _, sp := range d.store.List() {
+			if !liveLAN[sp.ID] {
+				ids = append(ids, sp.ID)
 			}
 		}
 	}
+	if len(ids) == 0 {
+		return
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	_, _ = d.registry.Lookup(lookupCtx, ids)
 }
 
 func (d *Daemon) mergedPeers() []PeerView {
@@ -441,11 +599,10 @@ func (d *Daemon) mergedPeers() []PeerView {
 			}
 		}
 	}
-	if d.lan != nil {
+	if d.registry != nil {
+		mergeLive(d.registry.Peers())
+	} else if d.lan != nil {
 		mergeLive(d.lan.Peers())
-	}
-	if d.wan != nil {
-		mergeLive(d.wan.Peers())
 	}
 
 	out := make([]PeerView, 0, len(byID))
@@ -471,6 +628,19 @@ func (d *Daemon) SendToPeer(ctx context.Context, req SendRequest) (*SendResponse
 	peer, ok := d.store.Get(req.To)
 	if !ok {
 		return nil, fmt.Errorf("peer %q not found in saved peers (trust or add it first)", req.To)
+	}
+
+	onLAN := false
+	if d.lan != nil {
+		for _, lp := range d.lan.Peers() {
+			if lp.ID == peer.ID {
+				onLAN = true
+				break
+			}
+		}
+	}
+	if !onLAN {
+		d.refreshWANPeers(ctx, []string{peer.ID})
 	}
 
 	var addrs []string
@@ -633,6 +803,7 @@ func (d *Daemon) ipcHandler() http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		d.refreshWANPeers(r.Context(), nil)
 		writeJSON(w, map[string]any{"peers": d.mergedPeers()})
 	})
 
@@ -703,6 +874,7 @@ func (d *Daemon) ipcHandler() http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		d.notifyPeerStoreChanged()
 		writeJSON(w, p)
 	})
 
@@ -716,6 +888,7 @@ func (d *Daemon) ipcHandler() http.Handler {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
+		d.notifyPeerStoreChanged()
 		w.WriteHeader(http.StatusNoContent)
 	})
 

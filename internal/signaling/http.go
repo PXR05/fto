@@ -10,19 +10,29 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
-const maxSignalBodyBytes = 64 * 1024
+const (
+	maxSignalBodyBytes     = 64 * 1024
+	defaultWaitAnswerDelay = 2 * time.Second
+	defaultWSPingInterval  = 55 * time.Second
+)
 
 type HTTPSignaler struct {
-	baseURL string
-	client  *http.Client
+	baseURL         string
+	client          *http.Client
+	waitAnswerDelay time.Duration
+	wsPingInterval  time.Duration
 }
 
 func NewHTTPSignaler(baseURL string) *HTTPSignaler {
 	return &HTTPSignaler{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		client:  &http.Client{Timeout: 10 * time.Second},
+		baseURL:         strings.TrimRight(baseURL, "/"),
+		client:          &http.Client{Timeout: 10 * time.Second},
+		waitAnswerDelay: defaultWaitAnswerDelay,
+		wsPingInterval:  defaultWSPingInterval,
 	}
 }
 
@@ -47,6 +57,26 @@ func (c *HTTPSignaler) PublishAnswer(ctx context.Context, code string, answer *A
 }
 
 func (c *HTTPSignaler) WaitAnswer(ctx context.Context, code string) (*Answer, error) {
+	if c.waitAnswerDelay > 0 {
+		delayTimer := time.NewTimer(c.waitAnswerDelay)
+		select {
+		case <-ctx.Done():
+			delayTimer.Stop()
+			return nil, ctx.Err()
+		case <-delayTimer.C:
+		}
+	}
+	ans, err := c.waitAnswerWS(ctx, code)
+	if err == nil {
+		return ans, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return c.waitAnswerPoll(ctx, code)
+}
+
+func (c *HTTPSignaler) waitAnswerPoll(ctx context.Context, code string) (*Answer, error) {
 	delay := 500 * time.Millisecond
 	const maxDelay = 3 * time.Second
 	timer := time.NewTimer(delay)
@@ -147,14 +177,16 @@ type signalEntry struct {
 }
 
 type SignalServer struct {
-	ttl      time.Duration
-	mu       sync.RWMutex
-	sessions map[string]*signalEntry
-	presence map[string]*PresenceEntry
-	inbox    map[string][]*ConnectRequest
-	server   *http.Server
-	stopOnce sync.Once
-	stopCh   chan struct{}
+	ttl        time.Duration
+	mu         sync.RWMutex
+	sessions   map[string]*signalEntry
+	presence   map[string]*PresenceEntry
+	inbox      map[string][]*ConnectRequest
+	answerSubs map[string][]*websocket.Conn
+	peerSubs   map[string][]*peerWSConn
+	server     *http.Server
+	stopOnce   sync.Once
+	stopCh     chan struct{}
 }
 
 func NewSignalServer(addr string, ttl time.Duration) *SignalServer {
@@ -162,11 +194,13 @@ func NewSignalServer(addr string, ttl time.Duration) *SignalServer {
 		ttl = 10 * time.Minute
 	}
 	s := &SignalServer{
-		ttl:      ttl,
-		sessions: make(map[string]*signalEntry),
-		presence: make(map[string]*PresenceEntry),
-		inbox:    make(map[string][]*ConnectRequest),
-		stopCh:   make(chan struct{}),
+		ttl:        ttl,
+		sessions:   make(map[string]*signalEntry),
+		presence:   make(map[string]*PresenceEntry),
+		inbox:      make(map[string][]*ConnectRequest),
+		answerSubs: make(map[string][]*websocket.Conn),
+		peerSubs:   make(map[string][]*peerWSConn),
+		stopCh:     make(chan struct{}),
 	}
 	s.server = &http.Server{
 		Addr:              addr,
@@ -187,6 +221,7 @@ func (s *SignalServer) Handler() http.Handler {
 	mux.HandleFunc("/v1/presence", s.handlePresence)
 	mux.HandleFunc("/v1/connect/", s.handleConnect)
 	mux.HandleFunc("/v1/inbox/", s.handleInbox)
+	mux.HandleFunc("/v1/ws/", s.handlePeerWS)
 	return mux
 }
 
@@ -257,6 +292,8 @@ func (s *SignalServer) handleSession(w http.ResponseWriter, r *http.Request) {
 		s.handleOffer(w, r, code)
 	case "answer":
 		s.handleAnswer(w, r, code)
+	case "ws":
+		s.handleSessionWS(w, r, code)
 	default:
 		http.Error(w, "unknown resource", http.StatusNotFound)
 	}
@@ -328,7 +365,19 @@ func (s *SignalServer) handleAnswer(w http.ResponseWriter, r *http.Request, code
 			return
 		}
 		entry.answer = &answer
+		subs := s.answerSubs[code]
+		delete(s.answerSubs, code)
 		s.mu.Unlock()
+		if len(subs) > 0 {
+			if raw, merr := json.Marshal(&answer); merr == nil {
+				for _, conn := range subs {
+					wctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+					_ = conn.Write(wctx, websocket.MessageText, raw)
+					cancel()
+					_ = conn.Close(websocket.StatusNormalClosure, "answer delivered")
+				}
+			}
+		}
 		w.WriteHeader(http.StatusCreated)
 
 	case http.MethodGet:

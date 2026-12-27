@@ -34,7 +34,7 @@ func runPeers(args []string) int {
 		return 1
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	var list []daemon.PeerView
@@ -81,6 +81,32 @@ func runPeers(args []string) int {
 						})
 					}
 				}
+			}
+		}
+		if cfg.SignalURL != "" && len(list) > 0 {
+			var missingIDs []string
+			byID := make(map[string]int, len(list))
+			for i, v := range list {
+				byID[v.ID] = i
+				if !v.Online {
+					missingIDs = append(missingIDs, v.ID)
+				}
+			}
+			if len(missingIDs) > 0 {
+				sp := discovery.NewSignalProvider(discovery.SignalProviderOptions{SignalURL: cfg.SignalURL})
+				if found, serr := sp.Lookup(ctx, missingIDs); serr == nil {
+					for _, wp := range found {
+						if idx, ok := byID[wp.ID]; ok {
+							list[idx].Online = true
+							list[idx].Source = wp.Source
+							if len(wp.Addrs) > 0 {
+								list[idx].Addrs = wp.Addrs
+							}
+							list[idx].LastSeen = wp.LastSeen
+						}
+					}
+				}
+				_ = sp.Close()
 			}
 		}
 	}

@@ -3,9 +3,13 @@ package signaling
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -270,5 +274,243 @@ func TestSignalPresenceAndInboxRoundTrip(t *testing.T) {
 	}
 	if len(got2) != 0 {
 		t.Fatalf("expected drained inbox, got %+v", got2)
+	}
+}
+
+func TestWaitAnswerWebSocketPush(t *testing.T) {
+	sigSrv := NewSignalServer(":0", 10*time.Second)
+	defer sigSrv.Shutdown(context.Background())
+
+	ts := httptest.NewServer(sigSrv.Handler())
+	defer ts.Close()
+
+	client := NewHTTPSignaler(ts.URL)
+	client.SetWaitAnswerDelay(0)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	code := GenerateCode()
+	offer := &Offer{
+		Version:     TicketVersion,
+		Token:       "tok-ws",
+		Fingerprint: "fp-ws",
+		Direct:      []string{"192.0.2.1:40000"},
+	}
+	if err := client.PublishOffer(ctx, code, offer); err != nil {
+		t.Fatalf("PublishOffer: %v", err)
+	}
+
+	ansCh := make(chan *Answer, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		a, err := client.WaitAnswer(ctx, code)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		ansCh <- a
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	ans := &Answer{
+		Version:     TicketVersion,
+		Fingerprint: "fp-ws-ans",
+		Ufrag:       "uws",
+		Pwd:         "pws",
+	}
+	if err := client.PublishAnswer(ctx, code, ans); err != nil {
+		t.Fatalf("PublishAnswer: %v", err)
+	}
+
+	select {
+	case got := <-ansCh:
+		if got.Fingerprint != ans.Fingerprint {
+			t.Fatalf("got %q, want %q", got.Fingerprint, ans.Fingerprint)
+		}
+	case err := <-errCh:
+		t.Fatalf("WaitAnswer failed: %v", err)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for ws answer")
+	}
+
+	code2 := GenerateCode()
+	if err := client.PublishOffer(ctx, code2, offer); err != nil {
+		t.Fatalf("PublishOffer code2: %v", err)
+	}
+	if err := client.PublishAnswer(ctx, code2, ans); err != nil {
+		t.Fatalf("PublishAnswer code2: %v", err)
+	}
+	got2, err := client.WaitAnswer(ctx, code2)
+	if err != nil {
+		t.Fatalf("WaitAnswer pre-existing failed: %v", err)
+	}
+	if got2.Fingerprint != ans.Fingerprint {
+		t.Fatalf("got2 %q, want %q", got2.Fingerprint, ans.Fingerprint)
+	}
+}
+
+func TestWaitAnswerDelayZeroRequestsOnFastCancel(t *testing.T) {
+	var hits atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+
+	client := NewHTTPSignaler(ts.URL)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	_, err := client.WaitAnswer(ctx, GenerateCode())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 requests on fast cancel, got %d", hits.Load())
+	}
+}
+
+func TestWaitAnswerHTTPFallbackWhenWSUnsupported(t *testing.T) {
+	ans := Answer{
+		Version:     TicketVersion,
+		Fingerprint: "fp-fb",
+		Ufrag:       "ufb",
+		Pwd:         "pfb",
+	}
+	var pollHits atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/ws") {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/answer") {
+			if pollHits.Add(1) == 1 {
+				http.Error(w, "not ready", http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(ans)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+
+	client := NewHTTPSignaler(ts.URL)
+	client.SetWaitAnswerDelay(0)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	got, err := client.WaitAnswer(ctx, GenerateCode())
+	if err != nil {
+		t.Fatalf("WaitAnswer fallback failed: %v", err)
+	}
+	if got.Fingerprint != ans.Fingerprint {
+		t.Fatalf("got %q, want %q", got.Fingerprint, ans.Fingerprint)
+	}
+}
+
+func TestWatchPeerWebSocketPushAndPresence(t *testing.T) {
+	sigSrv := NewSignalServer(":0", 10*time.Second)
+	defer sigSrv.Shutdown(context.Background())
+
+	ts := httptest.NewServer(sigSrv.Handler())
+	defer ts.Close()
+
+	client := NewHTTPSignaler(ts.URL)
+	client.SetWSPingInterval(100 * time.Millisecond)
+	defer client.Close()
+
+	idA, err := crypto.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idB, err := crypto.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	queuedReq := ConnectRequest{
+		FromPeerID: idA.PeerID(),
+		Code:       GenerateCode(),
+		Offer: &Offer{
+			Version:     TicketVersion,
+			Token:       "tok-queued",
+			Fingerprint: idA.FingerprintBase64(),
+			Direct:      []string{"192.168.1.2:45872"},
+		},
+	}
+	if err := client.SendConnectRequest(ctx, idB.PeerID(), queuedReq); err != nil {
+		t.Fatalf("SendConnectRequest queued: %v", err)
+	}
+
+	watchCtx, watchCancel := context.WithCancel(ctx)
+	defer watchCancel()
+
+	gotCh := make(chan ConnectRequest, 4)
+	go func() {
+		_ = client.WatchPeer(watchCtx, idB, "bob-ws", []string{"10.0.0.2:45872"}, func(cr ConnectRequest) {
+			gotCh <- cr
+		})
+	}()
+
+	select {
+	case cr := <-gotCh:
+		if cr.Offer == nil || cr.Offer.Token != "tok-queued" {
+			t.Fatalf("unexpected drained connect request: %+v", cr)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for drained connect request")
+	}
+
+	found, err := client.LookupPresence(ctx, []string{idB.PeerID()})
+	if err != nil {
+		t.Fatalf("LookupPresence: %v", err)
+	}
+	if len(found) != 1 || found[0].PeerID != idB.PeerID() || found[0].Name != "bob-ws" {
+		t.Fatalf("expected ws peer online in presence, got %+v", found)
+	}
+
+	liveReq := ConnectRequest{
+		FromPeerID: idA.PeerID(),
+		Code:       GenerateCode(),
+		Offer: &Offer{
+			Version:     TicketVersion,
+			Token:       "tok-live",
+			Fingerprint: idA.FingerprintBase64(),
+			Direct:      []string{"192.168.1.2:45872"},
+		},
+	}
+	if err := client.SendConnectRequest(ctx, idB.PeerID(), liveReq); err != nil {
+		t.Fatalf("SendConnectRequest live: %v", err)
+	}
+
+	select {
+	case cr := <-gotCh:
+		if cr.Offer == nil || cr.Offer.Token != "tok-live" {
+			t.Fatalf("unexpected live connect request: %+v", cr)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for live ws push")
+	}
+
+	watchCancel()
+	time.Sleep(100 * time.Millisecond)
+
+	after, err := client.LookupPresence(ctx, []string{idB.PeerID()})
+	if err != nil {
+		t.Fatalf("LookupPresence after close: %v", err)
+	}
+	if len(after) != 0 {
+		t.Fatalf("expected ws peer offline after close, got %+v", after)
 	}
 }

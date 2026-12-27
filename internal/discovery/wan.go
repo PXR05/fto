@@ -5,82 +5,163 @@ import (
 	"sync"
 	"time"
 
-	"fto/internal/crypto"
 	"fto/internal/peers"
 	"fto/internal/signaling"
 )
 
 const (
-	DefaultWANProbeInterval   = 30 * time.Second
-	DefaultSignalSyncInterval = 30 * time.Second
-	DefaultSignalPeerTTL      = 60 * time.Second
+	DefaultDirectProbeInterval = 30 * time.Second
+	DefaultSignalPeerTTL       = 60 * time.Second
 )
 
-type WANDiscoveryOptions struct {
-	Identity     *crypto.Identity
-	DeviceName   string
-	Store        *peers.Store
-	LAN          *LANDiscovery
-	SignalURL    string
-	ListenAddrs  func() []string
-	OnPeerOnline func(PeerInfo)
+type DirectProviderOptions struct {
+	Store    *peers.Store
+	LAN      *LANDiscovery
+	Interval time.Duration
 }
 
-type WANDiscovery struct {
-	opts     WANDiscoveryOptions
+type DirectProvider struct {
+	opts   DirectProviderOptions
+	done   chan struct{}
+	wg     sync.WaitGroup
+	once   sync.Once
+	closed bool
+}
+
+func NewDirectProvider(opts DirectProviderOptions) *DirectProvider {
+	if opts.Interval <= 0 {
+		opts.Interval = DefaultDirectProbeInterval
+	}
+	return &DirectProvider{
+		opts: opts,
+		done: make(chan struct{}),
+	}
+}
+
+func (d *DirectProvider) Name() string {
+	return "direct"
+}
+
+func (d *DirectProvider) Start(ctx context.Context) error {
+	d.wg.Add(1)
+	go d.probeLoop(ctx)
+	return nil
+}
+
+func (d *DirectProvider) Close() error {
+	d.once.Do(func() {
+		d.closed = true
+		close(d.done)
+	})
+	d.wg.Wait()
+	return nil
+}
+
+func (d *DirectProvider) Peers() []PeerInfo {
+	return nil
+}
+
+func (d *DirectProvider) Lookup(_ context.Context, ids []string) ([]PeerInfo, error) {
+	if d.opts.Store == nil || d.opts.LAN == nil || len(ids) == 0 {
+		return nil, nil
+	}
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	for _, saved := range d.opts.Store.List() {
+		if want[saved.ID] && len(saved.LastAddrs) > 0 {
+			d.opts.LAN.ProbeAddrs(saved.LastAddrs)
+		}
+	}
+	return nil, nil
+}
+
+func (d *DirectProvider) probeLoop(ctx context.Context) {
+	defer d.wg.Done()
+	ticker := time.NewTicker(d.opts.Interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.done:
+			return
+		case <-ticker.C:
+			if d.opts.Store == nil || d.opts.LAN == nil {
+				continue
+			}
+			saved := d.opts.Store.List()
+			if len(saved) == 0 {
+				continue
+			}
+			live := make(map[string]bool)
+			for _, p := range d.opts.LAN.Peers() {
+				live[p.ID] = true
+			}
+			for _, sp := range saved {
+				if live[sp.ID] || len(sp.LastAddrs) == 0 {
+					continue
+				}
+				d.opts.LAN.ProbeAddrs(sp.LastAddrs)
+			}
+		}
+	}
+}
+
+type SignalProviderOptions struct {
+	SignalURL    string
+	OnPeerOnline func(PeerInfo)
+	PeerTTL      time.Duration
+}
+
+type SignalProvider struct {
+	opts     SignalProviderOptions
 	signaler *signaling.HTTPSignaler
 
 	mu    sync.RWMutex
 	peers map[string]PeerInfo
-
-	done chan struct{}
-	wg   sync.WaitGroup
 }
 
-func NewWANDiscovery(opts WANDiscoveryOptions) *WANDiscovery {
+func NewSignalProvider(opts SignalProviderOptions) *SignalProvider {
+	if opts.PeerTTL <= 0 {
+		opts.PeerTTL = DefaultSignalPeerTTL
+	}
 	var sig *signaling.HTTPSignaler
 	if opts.SignalURL != "" {
 		sig = signaling.NewHTTPSignaler(opts.SignalURL)
 	}
-	return &WANDiscovery{
+	return &SignalProvider{
 		opts:     opts,
 		signaler: sig,
 		peers:    make(map[string]PeerInfo),
-		done:     make(chan struct{}),
 	}
 }
 
-func (w *WANDiscovery) Start(ctx context.Context) {
-	w.wg.Add(1)
-	go w.probeLoop(ctx)
-
-	if w.signaler != nil && w.opts.Identity != nil {
-		w.wg.Add(1)
-		go w.signalLoop(ctx)
-	}
+func (s *SignalProvider) Name() string {
+	return "signal"
 }
 
-func (w *WANDiscovery) Close() {
-	select {
-	case <-w.done:
-		return
-	default:
-		close(w.done)
-	}
-	w.wg.Wait()
-	if w.signaler != nil {
-		_ = w.signaler.Close()
-	}
+func (s *SignalProvider) Start(_ context.Context) error {
+	return nil
 }
 
-func (w *WANDiscovery) Peers() []PeerInfo {
+func (s *SignalProvider) Close() error {
+	if s.signaler != nil {
+		return s.signaler.Close()
+	}
+	return nil
+}
+
+func (s *SignalProvider) Peers() []PeerInfo {
 	now := time.Now()
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	out := make([]PeerInfo, 0, len(w.peers))
-	for id, p := range w.peers {
-		if now.Sub(p.LastSeen) > DefaultSignalPeerTTL {
-			delete(w.peers, id)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]PeerInfo, 0, len(s.peers))
+	for id, p := range s.peers {
+		if now.Sub(p.LastSeen) > s.opts.PeerTTL {
+			delete(s.peers, id)
 			continue
 		}
 		out = append(out, p)
@@ -88,93 +169,17 @@ func (w *WANDiscovery) Peers() []PeerInfo {
 	return out
 }
 
-func (w *WANDiscovery) probeLoop(ctx context.Context) {
-	defer w.wg.Done()
-	ticker := time.NewTicker(DefaultWANProbeInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-w.done:
-			return
-		case <-ticker.C:
-			if w.opts.Store == nil || w.opts.LAN == nil {
-				continue
-			}
-			live := make(map[string]bool)
-			for _, p := range w.opts.LAN.Peers() {
-				live[p.ID] = true
-			}
-			for _, saved := range w.opts.Store.List() {
-				if live[saved.ID] || len(saved.LastAddrs) == 0 {
-					continue
-				}
-				w.opts.LAN.ProbeAddrs(saved.LastAddrs)
-			}
-		}
+func (s *SignalProvider) Lookup(ctx context.Context, ids []string) ([]PeerInfo, error) {
+	if s.signaler == nil || len(ids) == 0 {
+		return nil, nil
 	}
-}
-
-func (w *WANDiscovery) signalLoop(ctx context.Context) {
-	defer w.wg.Done()
-	w.syncSignal(ctx)
-	ticker := time.NewTicker(DefaultSignalSyncInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-w.done:
-			return
-		case <-ticker.C:
-			w.syncSignal(ctx)
-		}
-	}
-}
-
-func (w *WANDiscovery) syncSignal(ctx context.Context) {
-	var addrs []string
-	if w.opts.ListenAddrs != nil {
-		addrs = w.opts.ListenAddrs()
-	}
-	regCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	_ = w.signaler.RegisterPresence(regCtx, w.opts.Identity, w.opts.DeviceName, addrs)
-	cancel()
-
-	if w.opts.Store == nil {
-		return
-	}
-	saved := w.opts.Store.List()
-	if len(saved) == 0 {
-		return
-	}
-	liveLAN := make(map[string]bool)
-	if w.opts.LAN != nil {
-		for _, p := range w.opts.LAN.Peers() {
-			liveLAN[p.ID] = true
-		}
-	}
-	ids := make([]string, 0, len(saved))
-	for _, p := range saved {
-		if !liveLAN[p.ID] {
-			ids = append(ids, p.ID)
-		}
-	}
-	if len(ids) == 0 {
-		return
-	}
-
-	lookCtx, cancel2 := context.WithTimeout(ctx, 5*time.Second)
-	entries, err := w.signaler.LookupPresence(lookCtx, ids)
-	cancel2()
+	entries, err := s.signaler.LookupPresence(ctx, ids)
 	if err != nil {
-		return
+		return nil, err
 	}
 	now := time.Now().UTC()
-	w.mu.Lock()
+	out := make([]PeerInfo, 0, len(entries))
+	s.mu.Lock()
 	for _, e := range entries {
 		info := PeerInfo{
 			ID:          e.PeerID,
@@ -187,10 +192,15 @@ func (w *WANDiscovery) syncSignal(ctx context.Context) {
 			Online:      true,
 			LastSeen:    now,
 		}
-		w.peers[info.ID] = info
-		if w.opts.OnPeerOnline != nil {
-			w.opts.OnPeerOnline(info)
+		s.peers[info.ID] = info
+		out = append(out, info)
+	}
+	s.mu.Unlock()
+
+	if s.opts.OnPeerOnline != nil {
+		for _, info := range out {
+			s.opts.OnPeerOnline(info)
 		}
 	}
-	w.mu.Unlock()
+	return out, nil
 }

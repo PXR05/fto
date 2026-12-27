@@ -38,6 +38,16 @@ interface ConnectRequest {
   offer: Offer;
 }
 
+interface PeerWSAttachment {
+  kind: "peer";
+  peer_id: string;
+  name?: string;
+  fingerprint: string;
+  public_key: string;
+  addrs?: string[];
+  connected_at: number;
+}
+
 interface SessionRow extends Record<string, SqlStorageValue> {
   offer_json: string | null;
   answer_json: string | null;
@@ -175,9 +185,38 @@ function textResponse(text: string, status = 200): Response {
   });
 }
 
+async function verifyPeerAuthHeaders(
+  request: Request,
+  peerID: string,
+): Promise<{ ok: true; publicKey: string } | { ok: false; status: number; error: string }> {
+  const hdrPeer = request.headers.get("X-FTO-Peer-ID") || "";
+  const hdrPub = request.headers.get("X-FTO-Public-Key") || "";
+  const hdrTS = request.headers.get("X-FTO-Timestamp") || "";
+  const hdrSig = request.headers.get("X-FTO-Signature") || "";
+  if (hdrPeer !== peerID || !hdrPub || !hdrTS || !hdrSig) {
+    return { ok: false, status: 401, error: "unauthorized" };
+  }
+  const tsNum = Number(hdrTS);
+  if (!Number.isFinite(tsNum)) {
+    return { ok: false, status: 400, error: "invalid timestamp" };
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSec - tsNum) > MAX_CLOCK_SKEW_SEC) {
+    return { ok: false, status: 401, error: "stale timestamp" };
+  }
+  const ok = await verifyEd25519(hdrPub, `FTO-INBOX|${peerID}|${tsNum}`, hdrSig);
+  if (!ok) {
+    return { ok: false, status: 401, error: "invalid signature" };
+  }
+  return { ok: true, publicKey: hdrPub };
+}
+
 export class SignalHub extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair("ping", "pong"),
+    );
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS sessions (
@@ -200,6 +239,110 @@ export class SignalHub extends DurableObject<Env> {
     });
   }
 
+  async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return textResponse("expected websocket upgrade\n", 426);
+    }
+
+    const url = new URL(request.url);
+    const { pathname } = url;
+
+    if (pathname.startsWith("/sessions/") && pathname.endsWith("/ws")) {
+      const now = Date.now();
+      const rows = this.ctx.storage.sql
+        .exec<SessionRow>("SELECT answer_json, expires_at FROM sessions WHERE id = 1")
+        .toArray();
+      if (rows.length === 0 || now >= rows[0].expires_at) {
+        return textResponse("session not found\n", 404);
+      }
+
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server, ["answer"]);
+
+      if (rows[0].answer_json) {
+        try {
+          server.send(rows[0].answer_json);
+          server.close(1000, "answer delivered");
+        } catch {
+          try {
+            server.close(1011, "send failed");
+          } catch {}
+        }
+      }
+
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    if (pathname.startsWith("/v1/ws/")) {
+      const peerID = decodeURIComponent(pathname.slice("/v1/ws/".length));
+      if (!peerID || peerID.includes("/")) {
+        return textResponse("invalid peer id\n", 400);
+      }
+      const publicKey = request.headers.get("X-FTO-Public-Key") || "";
+      const fingerprint = request.headers.get("X-FTO-Fingerprint") || peerID;
+      const name = request.headers.get("X-FTO-Device-Name") || "";
+      const addrsHeader = request.headers.get("X-FTO-Addrs") || "";
+      const addrs = addrsHeader
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server, ["peer"]);
+      const attachment: PeerWSAttachment = {
+        kind: "peer",
+        peer_id: peerID,
+        name: name || undefined,
+        fingerprint,
+        public_key: publicKey,
+        addrs: addrs.length > 0 ? addrs : undefined,
+        connected_at: Date.now(),
+      };
+      server.serializeAttachment(attachment);
+
+      const now = Date.now();
+      const rows = this.ctx.storage.sql
+        .exec<InboxRow>("SELECT req_json FROM inbox WHERE expires_at > ? ORDER BY id ASC", now)
+        .toArray();
+      if (rows.length > 0) {
+        this.ctx.storage.sql.exec("DELETE FROM inbox");
+        for (const row of rows) {
+          try {
+            server.send(row.req_json);
+          } catch {
+            break;
+          }
+        }
+      }
+
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    return textResponse("not found\n", 404);
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (message === "ping") {
+      try {
+        ws.send("pong");
+      } catch {}
+    }
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    try {
+      ws.close(code, reason);
+    } catch {}
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    try {
+      ws.close(1011, "error");
+    } catch {}
+  }
+
   private async scheduleAlarm(atMs: number): Promise<void> {
     const existing = await this.ctx.storage.getAlarm();
     if (existing === null || atMs < existing) {
@@ -217,7 +360,15 @@ export class SignalHub extends DurableObject<Env> {
     const s = this.ctx.storage.sql
       .exec<SessionRow>("SELECT expires_at FROM sessions WHERE id = 1")
       .toArray();
-    if (s.length) next.push(s[0].expires_at);
+    if (s.length) {
+      next.push(s[0].expires_at);
+    } else {
+      for (const ws of this.ctx.getWebSockets("answer")) {
+        try {
+          ws.close(1000, "session expired");
+        } catch {}
+      }
+    }
     const p = this.ctx.storage.sql
       .exec<PresenceRow>("SELECT expires_at FROM presence WHERE id = 1")
       .toArray();
@@ -271,10 +422,17 @@ export class SignalHub extends DurableObject<Env> {
     if (rows[0].answer_json) {
       return { status: 409, error: "answer already submitted" };
     }
+    const answerJSON = JSON.stringify(answer);
     this.ctx.storage.sql.exec(
       "UPDATE sessions SET answer_json = ? WHERE id = 1",
-      JSON.stringify(answer),
+      answerJSON,
     );
+    for (const ws of this.ctx.getWebSockets("answer")) {
+      try {
+        ws.send(answerJSON);
+        ws.close(1000, "answer delivered");
+      } catch {}
+    }
     return { status: 201 };
   }
 
@@ -300,6 +458,28 @@ export class SignalHub extends DurableObject<Env> {
   }
 
   async getPresence(): Promise<PresenceEntry | null> {
+    const sockets = this.ctx.getWebSockets("peer");
+    if (sockets.length > 0) {
+      let latest: PeerWSAttachment | null = null;
+      for (const ws of sockets) {
+        const att = ws.deserializeAttachment() as PeerWSAttachment | null;
+        if (!att || att.kind !== "peer") continue;
+        if (!latest || att.connected_at >= latest.connected_at) {
+          latest = att;
+        }
+      }
+      if (latest) {
+        return {
+          peer_id: latest.peer_id,
+          name: latest.name,
+          fingerprint: latest.fingerprint,
+          public_key: latest.public_key,
+          addrs: latest.addrs,
+          timestamp: Math.floor(latest.connected_at / 1000),
+          signature: "",
+        };
+      }
+    }
     const now = Date.now();
     const rows = this.ctx.storage.sql
       .exec<PresenceRow>("SELECT entry_json, expires_at FROM presence WHERE id = 1")
@@ -311,10 +491,21 @@ export class SignalHub extends DurableObject<Env> {
   }
 
   async enqueueConnect(req: ConnectRequest): Promise<void> {
+    const payload = JSON.stringify(req);
+    let delivered = false;
+    for (const ws of this.ctx.getWebSockets("peer")) {
+      try {
+        ws.send(payload);
+        delivered = true;
+      } catch {}
+    }
+    if (delivered) {
+      return;
+    }
     const expiresAt = Date.now() + CONNECT_TTL_MS;
     this.ctx.storage.sql.exec(
       "INSERT INTO inbox (req_json, expires_at) VALUES (?, ?)",
-      JSON.stringify(req),
+      payload,
       expiresAt,
     );
     await this.scheduleAlarm(expiresAt);
@@ -385,6 +576,13 @@ export default {
         return textResponse("method not allowed\n", 405);
       }
 
+      if (kind === "ws") {
+        if (request.method !== "GET") {
+          return textResponse("method not allowed\n", 405);
+        }
+        return stub.fetch(request);
+      }
+
       return textResponse("unknown resource\n", 404);
     }
 
@@ -451,6 +649,22 @@ export default {
       return new Response(null, { status: 201 });
     }
 
+    if (pathname.startsWith("/v1/ws/")) {
+      if (request.method !== "GET") {
+        return textResponse("method not allowed\n", 405);
+      }
+      const peerID = decodeURIComponent(pathname.slice("/v1/ws/".length));
+      if (!peerID || peerID.includes("/")) {
+        return textResponse("invalid peer id\n", 400);
+      }
+      const auth = await verifyPeerAuthHeaders(request, peerID);
+      if (!auth.ok) {
+        return textResponse(`${auth.error}\n`, auth.status);
+      }
+      const stub = env.SIGNAL_HUB.getByName(`peer:${peerID}`);
+      return stub.fetch(request);
+    }
+
     if (pathname.startsWith("/v1/inbox/")) {
       if (request.method !== "GET") {
         return textResponse("method not allowed\n", 405);
@@ -459,24 +673,9 @@ export default {
       if (!peerID || peerID.includes("/")) {
         return textResponse("invalid peer id\n", 400);
       }
-      const hdrPeer = request.headers.get("X-FTO-Peer-ID") || "";
-      const hdrPub = request.headers.get("X-FTO-Public-Key") || "";
-      const hdrTS = request.headers.get("X-FTO-Timestamp") || "";
-      const hdrSig = request.headers.get("X-FTO-Signature") || "";
-      if (hdrPeer !== peerID || !hdrPub || !hdrTS || !hdrSig) {
-        return textResponse("unauthorized\n", 401);
-      }
-      const tsNum = Number(hdrTS);
-      if (!Number.isFinite(tsNum)) {
-        return textResponse("invalid timestamp\n", 400);
-      }
-      const nowSec = Math.floor(Date.now() / 1000);
-      if (Math.abs(nowSec - tsNum) > MAX_CLOCK_SKEW_SEC) {
-        return textResponse("stale timestamp\n", 401);
-      }
-      const ok = await verifyEd25519(hdrPub, `FTO-INBOX|${peerID}|${tsNum}`, hdrSig);
-      if (!ok) {
-        return textResponse("invalid signature\n", 401);
+      const auth = await verifyPeerAuthHeaders(request, peerID);
+      if (!auth.ok) {
+        return textResponse(`${auth.error}\n`, auth.status);
       }
       const stub = env.SIGNAL_HUB.getByName(`peer:${peerID}`);
       const requests = await stub.drainInbox();

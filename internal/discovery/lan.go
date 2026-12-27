@@ -196,6 +196,27 @@ func (l *LANDiscovery) Close() error {
 	return err
 }
 
+func (l *LANDiscovery) Name() string {
+	return "lan"
+}
+
+func (l *LANDiscovery) Lookup(_ context.Context, ids []string) ([]PeerInfo, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	var out []PeerInfo
+	for _, p := range l.Peers() {
+		if want[p.ID] {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 func (l *LANDiscovery) Peers() []PeerInfo {
 	now := time.Now()
 	l.mu.Lock()
