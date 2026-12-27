@@ -8,10 +8,13 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
 	"fto/internal/config"
+	"fto/internal/daemon"
 	"fto/internal/transfer"
 	"fto/internal/transport"
+	"fto/internal/ui"
 )
 
 func runSend(args []string) int {
@@ -19,7 +22,14 @@ func runSend(args []string) int {
 	fs := flag.NewFlagSet("fto send", flag.ContinueOnError)
 	common := registerCommonFlags(fs, &cfg)
 	fs.BoolVar(&cfg.Compress, "compress", false, "Gzip-compress directory/multi-file archive streams")
-	if err := fs.Parse(args); err != nil {
+	toPeer := fs.String("to", "", "Send directly to a saved/discovered peer via fto daemon")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{
+		"to":         true,
+		"stun":       true,
+		"turn":       true,
+		"signal":     true,
+		"chunk-size": true,
+	})); err != nil {
 		return 2
 	}
 	common.apply(&cfg)
@@ -27,6 +37,32 @@ func runSend(args []string) int {
 	if len(paths) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: fto send [flags] <path...>")
 		return 2
+	}
+	if strings.TrimSpace(*toPeer) != "" {
+		dir, err := config.ConfigDir()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "config dir error: %v\n", err)
+			return 1
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		resp, err := daemon.NewClient(dir).Send(ctx, daemon.SendRequest{
+			To:       *toPeer,
+			Paths:    paths,
+			Compress: cfg.Compress,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "send failed: %v\n", err)
+			return 1
+		}
+		fmt.Printf("Sent %s to %s via %s (SHA-256: %s, elapsed %s)\n",
+			ui.FormatBytes(resp.BytesSent),
+			resp.PeerName,
+			resp.PathType,
+			resp.SHA256,
+			formatDurationShort(time.Duration(resp.DurationMs)*time.Millisecond),
+		)
+		return 0
 	}
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "config error: %v\n", err)

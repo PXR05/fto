@@ -9,6 +9,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"fto/internal/config"
+	"fto/internal/daemon"
 	"fto/internal/updater"
 )
 
@@ -30,10 +32,15 @@ type updateDoneMsg struct {
 	err  error
 }
 
+type daemonStatusMsg struct {
+	status *daemon.StatusResponse
+}
+
 type menuScreen struct {
 	list         list.Model
 	version      string
 	updateInfo   *updater.Info
+	daemonStatus *daemon.StatusResponse
 	updating     bool
 	updateStatus string
 	width        int
@@ -44,6 +51,7 @@ func newMenuScreen(w, h int, version string) *menuScreen {
 	items := []list.Item{
 		modeItem{name: "Send", desc: "Send a file or folder"},
 		modeItem{name: "Receive", desc: "Receive via code or ticket"},
+		modeItem{name: "Peers", desc: "Nearby & saved peers, inbox"},
 	}
 
 	styles := list.NewDefaultItemStyles()
@@ -80,18 +88,32 @@ func newMenuScreen(w, h int, version string) *menuScreen {
 
 func (m *menuScreen) Init() tea.Cmd {
 	ver := m.version
-	if ver == "" {
-		return nil
+	var cmds []tea.Cmd
+	if ver != "" {
+		cmds = append(cmds, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			info, err := updater.Check(ctx, ver)
+			if err != nil || !info.HasUpdate {
+				return nil
+			}
+			return updateCheckMsg{info: info}
+		})
 	}
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
-		info, err := updater.Check(ctx, ver)
-		if err != nil || !info.HasUpdate {
+	cmds = append(cmds, func() tea.Msg {
+		dir, err := config.ConfigDir()
+		if err != nil {
 			return nil
 		}
-		return updateCheckMsg{info: info}
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		st, err := daemon.NewClient(dir).Status(ctx)
+		if err != nil {
+			return nil
+		}
+		return daemonStatusMsg{status: st}
+	})
+	return tea.Batch(cmds...)
 }
 
 func (m *menuScreen) Cleanup() {}
@@ -106,6 +128,10 @@ func (m *menuScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 
 	case updateCheckMsg:
 		m.updateInfo = msg.info
+		return m, nil
+
+	case daemonStatusMsg:
+		m.daemonStatus = msg.status
 		return m, nil
 
 	case updateDoneMsg:
@@ -149,6 +175,13 @@ func (m *menuScreen) Update(msg tea.Msg) (Screen, tea.Cmd) {
 
 func (m *menuScreen) View() string {
 	body := "\n" + m.list.View()
+	if m.daemonStatus != nil && m.daemonStatus.Running {
+		badge := fmt.Sprintf("Daemon online • %d peers online", m.daemonStatus.OnlinePeers)
+		if m.daemonStatus.InboxCount > 0 {
+			badge += fmt.Sprintf(" • %d pending", m.daemonStatus.InboxCount)
+		}
+		body += "\n\n  " + styleSuccess.Render(badge)
+	}
 	if m.updateStatus != "" {
 		body += "\n\n  " + m.updateStatus
 	} else if m.updateInfo != nil {

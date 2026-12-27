@@ -1,0 +1,94 @@
+package peers
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestStoreCRUDAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "peers.json")
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	p := Peer{
+		ID:          "peer-alpha-123456",
+		Name:        "Alice Laptop",
+		Fingerprint: "peer-alpha-123456",
+		PublicKey:   "pub1",
+		LastAddrs:   []string{"192.168.1.10:45872"},
+		Trusted:     true,
+	}
+	if err := s.Upsert(p); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	if got, ok := s.Get("alice laptop"); !ok || got.ID != p.ID {
+		t.Fatalf("Get by name failed: got=%+v ok=%v", got, ok)
+	}
+	if got, ok := s.Get("peer-a"); !ok || got.ID != p.ID {
+		t.Fatalf("Get by prefix failed: got=%+v ok=%v", got, ok)
+	}
+	if got, ok := s.GetByFingerprint(p.Fingerprint); !ok || got.Name != p.Name {
+		t.Fatalf("GetByFingerprint failed: got=%+v ok=%v", got, ok)
+	}
+
+	now := time.Now().UTC()
+	if err := s.UpdateLastSeen(p.ID, []string{"10.0.0.5:45872", "192.168.1.10:45872"}, now); err != nil {
+		t.Fatalf("UpdateLastSeen: %v", err)
+	}
+	if err := s.SetAutoAccept("Alice Laptop", true); err != nil {
+		t.Fatalf("SetAutoAccept: %v", err)
+	}
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	got, ok := s2.Get(p.ID)
+	if !ok {
+		t.Fatal("peer missing after reopen")
+	}
+	if !got.AutoAccept {
+		t.Fatal("expected AutoAccept to persist")
+	}
+	if len(got.LastAddrs) != 2 {
+		t.Fatalf("expected 2 deduped addrs, got %v", got.LastAddrs)
+	}
+
+	if err := s2.Remove("Alice Laptop"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if len(s2.List()) != 0 {
+		t.Fatalf("expected empty store, got %d", len(s2.List()))
+	}
+}
+
+func TestPairTicketRoundTrip(t *testing.T) {
+	in := PairTicket{
+		Version:     PairVersion,
+		Name:        "workstation",
+		Fingerprint: "abcdefghijklmnop",
+		PublicKey:   "pubbase64",
+		Addrs:       []string{"192.168.1.20:45872"},
+		SignalURL:   "https://sig.example.com",
+	}
+	encoded, err := EncodePairTicket(in)
+	if err != nil {
+		t.Fatalf("EncodePairTicket: %v", err)
+	}
+	out, err := DecodePairTicket(encoded)
+	if err != nil {
+		t.Fatalf("DecodePairTicket: %v", err)
+	}
+	if out.Name != in.Name || out.Fingerprint != in.Fingerprint || out.PublicKey != in.PublicKey || out.SignalURL != in.SignalURL {
+		t.Fatalf("ticket mismatch: got %+v want %+v", out, in)
+	}
+	if _, err := DecodePairTicket("fto:invalid"); err == nil {
+		t.Fatal("expected error for wrong prefix")
+	}
+}

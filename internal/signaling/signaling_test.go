@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"fto/internal/crypto"
 )
 
 func TestOfferAnswerCodecRoundTrip(t *testing.T) {
@@ -204,5 +206,69 @@ func TestHTTPSignalerAndServerRoundTrip(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for answer")
+	}
+}
+
+func TestSignalPresenceAndInboxRoundTrip(t *testing.T) {
+	sigSrv := NewSignalServer(":0", 5*time.Second)
+	defer sigSrv.Shutdown(context.Background())
+
+	ts := httptest.NewServer(sigSrv.Handler())
+	defer ts.Close()
+
+	client := NewHTTPSignaler(ts.URL)
+	defer client.Close()
+
+	idA, err := crypto.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idB, err := crypto.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	if err := client.RegisterPresence(ctx, idA, "alice", []string{"192.168.1.2:45872"}); err != nil {
+		t.Fatalf("RegisterPresence: %v", err)
+	}
+	found, err := client.LookupPresence(ctx, []string{idA.PeerID(), "unknown-id"})
+	if err != nil {
+		t.Fatalf("LookupPresence: %v", err)
+	}
+	if len(found) != 1 || found[0].PeerID != idA.PeerID() || found[0].Name != "alice" {
+		t.Fatalf("unexpected lookup result: %+v", found)
+	}
+
+	req := ConnectRequest{
+		FromPeerID: idA.PeerID(),
+		Code:       GenerateCode(),
+		Offer: &Offer{
+			Version:     TicketVersion,
+			Token:       "tok-x",
+			Fingerprint: idA.FingerprintBase64(),
+			Direct:      []string{"192.168.1.2:45872"},
+		},
+	}
+	if err := client.SendConnectRequest(ctx, idB.PeerID(), req); err != nil {
+		t.Fatalf("SendConnectRequest: %v", err)
+	}
+
+	got, err := client.PollConnectRequests(ctx, idB)
+	if err != nil {
+		t.Fatalf("PollConnectRequests: %v", err)
+	}
+	if len(got) != 1 || got[0].FromPeerID != idA.PeerID() {
+		t.Fatalf("unexpected inbox requests: %+v", got)
+	}
+
+	got2, err := client.PollConnectRequests(ctx, idB)
+	if err != nil {
+		t.Fatalf("second PollConnectRequests: %v", err)
+	}
+	if len(got2) != 0 {
+		t.Fatalf("expected drained inbox, got %+v", got2)
 	}
 }

@@ -4,9 +4,19 @@
 
 # fto
 
-Direct peer-to-peer file transfer in Go. Sends files over QUIC and TLS 1.3 with ephemeral Ed25519 fingerprint pinning, LAN UDP broadcast discovery, NAT-PMP/UPnP port mapping, and ICE/STUN hole punching. No relay server is required.
+Direct peer-to-peer file transfer in Go. Sends files over QUIC and TLS 1.3 with ephemeral Ed25519 fingerprint pinning, background daemon & LAN/WAN peer auto-discovery, NAT-PMP/UPnP port mapping, ICE/STUN hole punching, and default 1-step signaling (`https://signal.fto.pxr0.dev`). No file relay server is required.
 
 [Site](https://fto.pxr0.dev)
+
+## Screenshots
+
+| Main Menu | Send |
+| :---: | :---: |
+| ![fto main menu](./media/main.png) | ![fto send screen](./media/send.png) |
+
+| Receive | Peers & Inbox |
+| :---: | :---: |
+| ![fto receive screen](./media/receive.png) | ![fto peers and inbox screen](./media/peers.png) |
 
 ## Install
 
@@ -55,6 +65,21 @@ By default, `fto` uses `https://signal.fto.pxr0.dev` (signaling only — no file
 - Disable with `--no-signal` or `FTO_SIGNAL_URL=off` (LAN and manual tickets only)
 - If the signaling server is unreachable, `fto` automatically falls back to LAN discovery and manual `fto:...` / `fta:...` tickets.
 - Self-host with `fto signal --addr :3000` or deploy the Cloudflare Worker in [`worker/`](./worker).
+
+## Background Daemon & Auto-Discovery
+
+Run `fto` in the background to automatically discover other `fto` instances on your LAN or saved peer list:
+
+```bash
+fto daemon start                 # Start background daemon (or: fto daemon install for login autostart)
+fto daemon status                # Check daemon status and online peers
+fto peers                        # List nearby (LAN) and saved peers
+fto pair                         # Print this device's pairing ticket (ftp:...)
+fto peer add <ftp-ticket>        # Save and trust a remote/LAN peer
+fto peer trust <name|id>         # Trust a nearby LAN peer
+fto send --to <peer> report.pdf  # Send directly to a saved peer
+fto inbox                        # Inspect/accept/reject pending incoming transfers
+```
 
 ## License
 

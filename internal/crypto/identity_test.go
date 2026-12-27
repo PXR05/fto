@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"path/filepath"
 	"testing"
 )
 
@@ -113,5 +114,62 @@ func TestDecodeFingerprintRoundTrip(t *testing.T) {
 	}
 	if _, err := DecodeFingerprint("bad"); err == nil {
 		t.Fatal("expected error for invalid fingerprint")
+	}
+}
+
+func TestLoadOrCreateIdentityPersistenceAndSigning(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "identity.key")
+
+	id1, err := LoadOrCreateIdentity(path)
+	if err != nil {
+		t.Fatalf("first LoadOrCreateIdentity: %v", err)
+	}
+	id2, err := LoadOrCreateIdentity(path)
+	if err != nil {
+		t.Fatalf("second LoadOrCreateIdentity: %v", err)
+	}
+	if id1.PeerID() != id2.PeerID() {
+		t.Fatalf("PeerID changed across reload: %s vs %s", id1.PeerID(), id2.PeerID())
+	}
+	if id1.ShortID() == "" || len(id1.ShortID()) != 9 {
+		t.Fatalf("unexpected ShortID: %q", id1.ShortID())
+	}
+
+	msg := []byte("fto-presence-test")
+	sig := id1.Sign(msg)
+	if !VerifySignature(id2.PublicKey, msg, sig) {
+		t.Fatal("expected signature to verify with reloaded public key")
+	}
+	if VerifySignature(id2.PublicKey, []byte("tampered"), sig) {
+		t.Fatal("expected tampered message to fail verification")
+	}
+
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	srvTLS := tls.Server(c1, id1.ServerTLSConfigAnyClient())
+	cliCfg, err := id2.ClientTLSConfig(id1.Fingerprint[:])
+	if err != nil {
+		t.Fatalf("ClientTLSConfig: %v", err)
+	}
+	cliTLS := tls.Client(c2, cliCfg)
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srvTLS.Handshake()
+	}()
+	if err := cliTLS.Handshake(); err != nil {
+		t.Fatalf("client handshake: %v", err)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("server handshake: %v", err)
+	}
+	certs := srvTLS.ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		t.Fatal("expected server to receive client peer certificate")
+	}
+	if got := CertFingerprintBase64(certs[0].Raw); got != id2.FingerprintBase64() {
+		t.Fatalf("got peer fingerprint %s, want %s", got, id2.FingerprintBase64())
 	}
 }

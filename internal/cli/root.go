@@ -17,6 +17,13 @@ import (
 
 var Version string
 
+func VersionString() string {
+	if config.IsDev() && !strings.HasSuffix(Version, "-dev") {
+		return Version + "-dev"
+	}
+	return Version
+}
+
 func Execute(args []string) int {
 	updater.CleanupOld()
 
@@ -28,10 +35,20 @@ func Execute(args []string) int {
 			return runReceive(args[1:])
 		case "signal":
 			return runSignal(args[1:])
+		case "daemon":
+			return runDaemon(args[1:])
+		case "peers":
+			return runPeers(args[1:])
+		case "peer":
+			return runPeer(args[1:])
+		case "pair":
+			return runPair(args[1:])
+		case "inbox":
+			return runInbox(args[1:])
 		case "update":
 			return runUpdate(args[1:])
 		case "version", "-v", "--version":
-			fmt.Printf("fto %s\n", Version)
+			fmt.Printf("fto %s\n", VersionString())
 			return 0
 		case "help", "-h", "--help":
 			printUsage()
@@ -53,7 +70,7 @@ func Execute(args []string) int {
 		return 2
 	}
 
-	model := ui.NewAppModel(cfg, Version)
+	model := ui.NewAppModel(cfg, VersionString())
 	p := tea.NewProgram(model, tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -158,13 +175,42 @@ func formatDurationShort(d time.Duration) string {
 	return d.Round(10 * time.Millisecond).String()
 }
 
+func reorderFlags(args []string, valueFlags map[string]bool) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if len(a) > 1 && strings.HasPrefix(a, "-") {
+			flags = append(flags, a)
+			if !strings.Contains(a, "=") {
+				name := strings.TrimLeft(a, "-")
+				if valueFlags[name] && i+1 < len(args) {
+					i++
+					flags = append(flags, args[i])
+				}
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(flags, pos...)
+}
+
 func printUsage() {
 	fmt.Print(`fto - Serverless encrypted P2P file transfer
 
 Usage:
-  fto                                Launch interactive TUI (Send / Receive)
-  fto send [flags] <path...>         Send file(s) or folder(s) headlessly
+  fto                                Launch interactive TUI (Send / Receive / Peers)
+  fto send [flags] <path...>         Send file(s) or folder(s) (use --to <peer> via daemon)
   fto receive [flags] [code|offer]   Receive file(s) headlessly
+  fto daemon <cmd>                   Manage background daemon (run/start/stop/status/install/uninstall)
+  fto peers [--online] [--json]      List discovered & saved peers
+  fto pair                           Show pairing ticket for this device
+  fto peer <add|trust|rm|set> ...    Manage saved peers
+  fto inbox [accept|reject] [id]     View or respond to pending incoming transfers
   fto signal [flags]                 Run optional lightweight signaling server
   fto update [--check]               Update fto in-place from latest GitHub release
   fto version                        Show version

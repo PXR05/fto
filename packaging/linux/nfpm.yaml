@@ -13,3 +13,7 @@ contents:
     dst: "/usr/bin/fto"
     file_info:
       mode: 0755
+  - src: "docs/favicon.svg"
+    dst: "/usr/share/icons/hicolor/scalable/apps/fto.svg"
+    file_info:
+      mode: 0644

@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>fto - P2P file transfer</title>
   <meta name="description"
-    content="Direct peer-to-peer file transfer in Go over QUIC with fingerprint pinning, LAN discovery, NAT-PMP/UPnP mapping, and ICE UDP hole punching." />
+    content="Direct peer-to-peer file transfer in Go over QUIC with background daemon auto-discovery, fingerprint pinning, NAT-PMP/UPnP mapping, ICE UDP hole punching, and default 1-step signaling." />
   <meta name="theme-color" content="#090a0c" />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -29,10 +29,11 @@
           <path d="M12 12h40v8H20v8h24v8H20v16h-8V12Z" fill="currentColor" />
           <rect x="44" y="44" width="8" height="8" fill="#d9ff4d" />
         </svg>
-        <span class="brand-name">fto</span>
+        <span class="brand-name">FTO</span>
       </a>
 
       <nav class="nav" aria-label="Primary">
+        <a href="#preview">Interface</a>
         <a href="#how">How it works</a>
         <a href="#guide">Quick guide</a>
         <a class="nav-gh" href="https://github.com/PXR05/fto" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
@@ -46,7 +47,8 @@
         <h1 id="hero-title">Send files straight<br />through NAT.</h1>
         <p class="hero-lead">
           Direct peer-to-peer transfer in a single Go binary. Sends files over QUIC with fingerprint
-          pinning, LAN discovery, UPnP port mapping, and ICE UDP hole punching without a relay server.
+          pinning, background daemon auto-discovery on LAN or saved peer lists, UPnP port mapping,
+          and ICE UDP hole punching without a file relay server.
         </p>
 
         <div class="hero-actions">
@@ -169,17 +171,21 @@
 
           <g class="nat-barrier">
             <rect x="346" y="68" width="8" height="66" rx="4" fill="url(#wall-fade-top)" />
-            <line x1="338" y1="138" x2="362" y2="138" stroke="#d9ff4d" stroke-opacity="0.7" stroke-width="1.5" stroke-linecap="round" />
+            <line x1="338" y1="138" x2="362" y2="138" stroke="#d9ff4d" stroke-opacity="0.7" stroke-width="1.5"
+              stroke-linecap="round" />
             <rect x="342" y="140" width="16" height="40" rx="2" fill="#d9ff4d" fill-opacity="0.07" />
-            <line x1="338" y1="182" x2="362" y2="182" stroke="#d9ff4d" stroke-opacity="0.7" stroke-width="1.5" stroke-linecap="round" />
+            <line x1="338" y1="182" x2="362" y2="182" stroke="#d9ff4d" stroke-opacity="0.7" stroke-width="1.5"
+              stroke-linecap="round" />
             <rect x="346" y="186" width="8" height="66" rx="4" fill="url(#wall-fade-bot)" />
           </g>
 
           <g class="nat-barrier">
             <rect x="746" y="68" width="8" height="66" rx="4" fill="url(#wall-fade-top)" />
-            <line x1="738" y1="138" x2="762" y2="138" stroke="#4ade80" stroke-opacity="0.7" stroke-width="1.5" stroke-linecap="round" />
+            <line x1="738" y1="138" x2="762" y2="138" stroke="#4ade80" stroke-opacity="0.7" stroke-width="1.5"
+              stroke-linecap="round" />
             <rect x="742" y="140" width="16" height="40" rx="2" fill="#4ade80" fill-opacity="0.07" />
-            <line x1="738" y1="182" x2="762" y2="182" stroke="#4ade80" stroke-opacity="0.7" stroke-width="1.5" stroke-linecap="round" />
+            <line x1="738" y1="182" x2="762" y2="182" stroke="#4ade80" stroke-opacity="0.7" stroke-width="1.5"
+              stroke-linecap="round" />
             <rect x="746" y="186" width="8" height="66" rx="4" fill="url(#wall-fade-bot)" />
           </g>
 
@@ -228,6 +234,50 @@
       </div>
     </section>
 
+    <section class="preview-section shell" id="preview" aria-labelledby="preview-title">
+      <div class="preview-head">
+        <h2 id="preview-title">Interface</h2>
+        <p class="preview-sub">Every screen in the terminal UI — launch <code>fto</code> with no arguments to browse
+          Send, Receive, and Peers &amp; Inbox.</p>
+      </div>
+
+      <div class="preview-grid">
+        <figure class="preview-card">
+          <div class="preview-frame">
+            <img src="./media/main.png" alt="fto main menu showing Send, Receive, Peers, and daemon online status"
+              width="1440" height="880" loading="lazy" />
+          </div>
+          <figcaption class="preview-caption">Main menu</figcaption>
+        </figure>
+
+        <figure class="preview-card">
+          <div class="preview-frame">
+            <img src="./media/send.png"
+              alt="fto send screen showing short code, UPnP status, signaling URL, and offer ticket" width="1440"
+              height="880" loading="lazy" />
+          </div>
+          <figcaption class="preview-caption">Send</figcaption>
+        </figure>
+
+        <figure class="preview-card">
+          <div class="preview-frame">
+            <img src="./media/receive.png" alt="fto receive screen with code input and active signaling indicator"
+              width="1440" height="880" loading="lazy" />
+          </div>
+          <figcaption class="preview-caption">Receive</figcaption>
+        </figure>
+
+        <figure class="preview-card">
+          <div class="preview-frame">
+            <img src="./media/peers.png"
+              alt="fto peers and inbox screen showing nearby LAN peers, trusted peers, and incoming transfer"
+              width="1440" height="880" loading="lazy" />
+          </div>
+          <figcaption class="preview-caption">Peers &amp; inbox</figcaption>
+        </figure>
+      </div>
+    </section>
+
     <section class="ledger-section shell" id="how" aria-labelledby="how-title">
       <div class="ledger-aside">
         <h2 id="how-title">Zero relay.<br />Zero upload cap.</h2>
@@ -239,9 +289,18 @@
 
       <dl class="ledger">
         <div class="ledger-row">
-          <dt>NAT traversal</dt>
-          <dd>Tries 1-step LAN UDP broadcast discovery and NAT-PMP/UPnP port mapping first, then falls back to
-            simultaneous ICE/STUN UDP hole punching.</dd>
+          <dt>Background &amp; auto-discovery</dt>
+          <dd>Run <code>fto daemon start</code> to automatically discover
+            other running <code>fto</code> instances via signed LAN beacons and saved trusted peer
+            lists over LAN or WAN. Send directly with <code>fto send --to &lt;peer&gt;</code>
+            and approve incoming transfers from the inbox or with <code>--auto-accept</code>.</dd>
+        </div>
+        <div class="ledger-row">
+          <dt>NAT traversal &amp; signaling</dt>
+          <dd>Uses 1-step signaling via <code>https://signal.fto.pxr0.dev</code> by default for short internet codes.
+            Tries LAN UDP discovery and NAT-PMP/UPnP port mapping first, then falls back to simultaneous ICE/STUN UDP
+            hole punching.
+          </dd>
         </div>
         <div class="ledger-row">
           <dt>Pinned TLS 1.3</dt>
@@ -288,11 +347,22 @@
         <div class="guide-step">
           <span class="step-label">Receive</span>
           <div class="code-line">
-            <code id="cmd-rcv">fto receive abcd-2345</code>
+            <code id="cmd-rcv">fto receive ABCD-2345</code>
             <button type="button" class="copy-btn" data-copy-target="cmd-rcv">Copy</button>
           </div>
-          <p class="step-note">Pass the LAN code on a local network, or paste the <code>fto:...</code> ticket over the
-            internet.</p>
+          <p class="step-note">Pass the short code over the internet or LAN, or paste an <code>fto:...</code> ticket.
+          </p>
+        </div>
+
+        <div class="guide-step">
+          <span class="step-label">Auto-discover &amp; send to a peer</span>
+          <div class="code-line">
+            <code id="cmd-peer">fto daemon start &amp;&amp; fto peers</code>
+            <button type="button" class="copy-btn" data-copy-target="cmd-peer">Copy</button>
+          </div>
+          <p class="step-note">Trust a discovered peer with <code>fto peer trust &lt;name&gt;</code>, then send via
+            <code>fto send --to &lt;name&gt; file</code>.
+          </p>
         </div>
 
         <div class="guide-step">
@@ -305,10 +375,6 @@
             GitHub release.</p>
         </div>
       </div>
-
-      <p class="source-note">
-        Build from source: <code>go build -o fto .</code> (requires Go, no CGO).
-      </p>
     </section>
   </main>
 
@@ -318,7 +384,7 @@
         <path d="M12 12h40v8H20v8h24v8H20v16h-8V12Z" fill="currentColor" />
         <rect x="44" y="44" width="8" height="8" fill="#d9ff4d" />
       </svg>
-      <span>fto</span>
+      <span>FTO</span>
     </span>
     <nav class="footer-nav" aria-label="Footer">
       <a href="https://github.com/PXR05/fto" target="_blank" rel="noopener noreferrer">GitHub</a>

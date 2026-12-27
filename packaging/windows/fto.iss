@@ -30,6 +30,8 @@ SolidCompression=yes
 WizardStyle=modern
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseFilename}
+SetupIconFile=fto.ico
+UninstallDisplayIcon={app}\fto.exe
 #if Arch == "arm64"
 ArchitecturesAllowed=arm64
 ArchitecturesInstallIn64BitMode=arm64
@@ -43,9 +45,16 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "addtopath"; Description: "Add fto to PATH"; Flags: checkedonce
+Name: "autostart"; Description: "Start fto background service at login"; Flags: unchecked
 
 [Files]
 Source: "{#BinaryPath}"; DestDir: "{app}"; DestName: "fto.exe"; Flags: ignoreversion
+
+[Run]
+Filename: "{app}\fto.exe"; Parameters: "daemon install"; Flags: runhidden nowait; Tasks: autostart
+
+[UninstallRun]
+Filename: "{app}\fto.exe"; Parameters: "daemon uninstall"; Flags: runhidden; RunOnceId: "UninstallFtoDaemon"
 
 [Code]
 function EnvRootKey: Integer;

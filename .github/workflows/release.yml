@@ -68,7 +68,7 @@ jobs:
         run: |
           mkdir -p dist
           VERSION="${{ steps.resolve.outputs.version }}"
-          LDFLAGS="-s -w -X fto/internal/cli.Version=${VERSION}"
+          LDFLAGS="-s -w -X fto/internal/cli.Version=${VERSION} -X fto/internal/config.BuildChannel=release"
 
           for target in \
             "windows amd64 .exe" \

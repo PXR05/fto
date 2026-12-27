@@ -150,6 +150,8 @@ type SignalServer struct {
 	ttl      time.Duration
 	mu       sync.RWMutex
 	sessions map[string]*signalEntry
+	presence map[string]*PresenceEntry
+	inbox    map[string][]*ConnectRequest
 	server   *http.Server
 	stopOnce sync.Once
 	stopCh   chan struct{}
@@ -162,6 +164,8 @@ func NewSignalServer(addr string, ttl time.Duration) *SignalServer {
 	s := &SignalServer{
 		ttl:      ttl,
 		sessions: make(map[string]*signalEntry),
+		presence: make(map[string]*PresenceEntry),
+		inbox:    make(map[string][]*ConnectRequest),
 		stopCh:   make(chan struct{}),
 	}
 	s.server = &http.Server{
@@ -180,6 +184,9 @@ func (s *SignalServer) Handler() http.Handler {
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("/sessions/", s.handleSession)
+	mux.HandleFunc("/v1/presence", s.handlePresence)
+	mux.HandleFunc("/v1/connect/", s.handleConnect)
+	mux.HandleFunc("/v1/inbox/", s.handleInbox)
 	return mux
 }
 
@@ -211,6 +218,24 @@ func (s *SignalServer) sweepLoop() {
 			for k, v := range s.sessions {
 				if now.After(v.expiresAt) {
 					delete(s.sessions, k)
+				}
+			}
+			for k, v := range s.presence {
+				if now.After(v.ExpiresAt) {
+					delete(s.presence, k)
+				}
+			}
+			for k, list := range s.inbox {
+				kept := list[:0]
+				for _, item := range list {
+					if now.Before(item.ExpiresAt) {
+						kept = append(kept, item)
+					}
+				}
+				if len(kept) == 0 {
+					delete(s.inbox, k)
+				} else {
+					s.inbox[k] = kept
 				}
 			}
 			s.mu.Unlock()

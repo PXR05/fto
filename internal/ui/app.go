@@ -71,6 +71,8 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.screen = newSendScreen(m.cfg, m.width, m.height)
 		case "Receive":
 			m.screen = newReceiveScreen(m.cfg, m.width, m.height)
+		case "Peers":
+			m.screen = newPeersScreen(m.width, m.height)
 		default:
 			m.screen = newMenuScreen(m.width, m.height, m.version)
 		}
