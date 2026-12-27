@@ -8,11 +8,43 @@
   const triggerBtn = document.getElementById("dl-picker-trigger");
   const panelEl = document.getElementById("dl-picker-panel");
   const pkgRow = document.getElementById("dl-pkg-row");
+  const pkgGroup = document.getElementById("dl-pkg-group");
   const assetNameEl = document.getElementById("dl-asset-name");
 
   const osLabels = { windows: "Windows", macos: "macOS", linux: "Linux" };
   const archLabels = { amd64: "x64", arm64: "ARM64" };
-  const pkgLabels = { binary: "binary", appimage: "AppImage" };
+  const pkgLabels = {
+    installer: "installer",
+    binary: "binary",
+    deb: ".deb",
+    rpm: ".rpm",
+    appimage: "AppImage",
+  };
+  const pkgOptionsByOS = {
+    windows: [
+      { id: "installer", label: "Installer" },
+      { id: "binary", label: "Binary" },
+    ],
+    macos: [
+      { id: "installer", label: "Installer" },
+      { id: "binary", label: "Binary" },
+    ],
+    linux: [
+      { id: "deb", label: ".deb" },
+      { id: "rpm", label: ".rpm" },
+      { id: "appimage", label: "AppImage" },
+      { id: "binary", label: "Binary" },
+    ],
+  };
+
+  function defaultPkgFor(os, distro) {
+    if (os === "linux") {
+      if (["Ubuntu", "Debian", "Linux Mint", "Pop!_OS"].includes(distro)) return "deb";
+      if (["Fedora", "openSUSE"].includes(distro)) return "rpm";
+      return "binary";
+    }
+    return "installer";
+  }
 
   function detectDistro(ua) {
     const map = [
@@ -55,7 +87,7 @@
     }
 
     const isArm = /arm64|aarch64|armv8/i.test(ua) || /arm64|aarch64/i.test(plat);
-    return { os, arch: isArm ? "arm64" : "amd64", pkg: "binary", distro, detected };
+    return { os, arch: isArm ? "arm64" : "amd64", pkg: defaultPkgFor(os, distro), distro, detected };
   }
 
   const state = detectPlatform();
@@ -63,8 +95,14 @@
   let releaseAssets = [];
 
   function expectedFilename(os, arch, pkg) {
-    if (os === "windows") return `fto-windows-${arch}.exe`;
-    if (os === "macos") return `fto-darwin-${arch}`;
+    if (os === "windows") {
+      return pkg === "installer" ? `fto-windows-${arch}-setup.exe` : `fto-windows-${arch}.exe`;
+    }
+    if (os === "macos") {
+      return pkg === "installer" ? `fto-darwin-${arch}.pkg` : `fto-darwin-${arch}`;
+    }
+    if (pkg === "deb") return `fto-linux-${arch}.deb`;
+    if (pkg === "rpm") return `fto-linux-${arch}.rpm`;
     if (pkg === "appimage") return `fto-linux-${arch}.AppImage`;
     return `fto-linux-${arch}`;
   }
@@ -74,8 +112,28 @@
     return releaseAssets.find((a) => a.name === name) || null;
   }
 
+  function renderPkgButtons() {
+    if (!pkgGroup) return;
+    const options = pkgOptionsByOS[state.os] || pkgOptionsByOS.windows;
+    if (!options.some((o) => o.id === state.pkg)) {
+      state.pkg = defaultPkgFor(state.os, state.distro);
+    }
+    pkgGroup.innerHTML = "";
+    for (const opt of options) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "seg-btn";
+      btn.dataset.pkg = opt.id;
+      btn.setAttribute("aria-pressed", String(opt.id === state.pkg));
+      btn.textContent = opt.label;
+      pkgGroup.appendChild(btn);
+    }
+  }
+
   function renderDownload() {
     if (!heroBtn || !panelEl) return;
+
+    renderPkgButtons();
 
     panelEl.querySelectorAll("[data-os]").forEach((btn) => {
       btn.setAttribute("aria-pressed", String(btn.dataset.os === state.os));
@@ -83,26 +141,28 @@
     panelEl.querySelectorAll("[data-arch]").forEach((btn) => {
       btn.setAttribute("aria-pressed", String(btn.dataset.arch === state.arch));
     });
-    panelEl.querySelectorAll("[data-pkg]").forEach((btn) => {
-      btn.setAttribute("aria-pressed", String(btn.dataset.pkg === state.pkg));
-    });
 
     if (pkgRow) {
-      pkgRow.hidden = state.os !== "linux";
+      pkgRow.hidden = false;
     }
 
-    const asset = resolveAsset(state.os, state.arch, state.pkg);
-    const filename = asset?.name || expectedFilename(state.os, state.arch, state.pkg);
+    let asset = resolveAsset(state.os, state.arch, state.pkg);
+    let activePkg = state.pkg;
+    if (releaseAssets.length && !asset && state.pkg !== "binary") {
+      const fallbackBinary = resolveAsset(state.os, state.arch, "binary");
+      if (fallbackBinary) {
+        asset = fallbackBinary;
+        activePkg = "binary";
+      }
+    }
+
+    const filename = asset?.name || expectedFilename(state.os, state.arch, activePkg);
     const url = asset?.browser_download_url || `${fallbackReleaseUrl}/download/${filename}`;
     heroBtn.setAttribute("href", releaseAssets.length && !asset ? fallbackReleaseUrl : url);
 
     if (userOverrode || state.detected) {
       const osLabel = state.os === "linux" && state.distro ? state.distro : osLabels[state.os];
-      if (state.os === "linux") {
-        heroBtn.textContent = `Download for ${osLabel} (${archLabels[state.arch]} ${pkgLabels[state.pkg]})`;
-      } else {
-        heroBtn.textContent = `Download for ${osLabel} (${archLabels[state.arch]})`;
-      }
+      heroBtn.textContent = `Download for ${osLabel} (${archLabels[state.arch]} ${pkgLabels[activePkg]})`;
     } else {
       heroBtn.textContent = "Download";
     }
@@ -134,6 +194,7 @@
     if (btn.dataset.os) {
       state.os = btn.dataset.os;
       if (state.os !== "linux") state.distro = "";
+      state.pkg = defaultPkgFor(state.os, state.distro);
       state.detected = true;
       userOverrode = true;
       renderDownload();

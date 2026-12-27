@@ -14,6 +14,10 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.resolve.outputs.should_build }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -121,20 +125,150 @@ jobs:
           package_appimage amd64 x86_64 ""
           package_appimage arm64 aarch64 "--runtime-file runtime-aarch64"
 
-      - name: Generate checksums
+      - name: Package Linux deb and rpm
         if: steps.resolve.outputs.should_build == 'true'
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.1
+          VERSION="${{ steps.resolve.outputs.version }}"
+
+          for arch in amd64 arm64; do
+            ARCH="$arch" VERSION="$VERSION" BINARY="dist/fto-linux-${arch}" \
+              nfpm package -f packaging/linux/nfpm.yaml -p deb -t "dist/fto-linux-${arch}.deb"
+            ARCH="$arch" VERSION="$VERSION" BINARY="dist/fto-linux-${arch}" \
+              nfpm package -f packaging/linux/nfpm.yaml -p rpm -t "dist/fto-linux-${arch}.rpm"
+          done
+
+      - name: Upload base artifacts
+        if: steps.resolve.outputs.should_build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-base
+          path: dist/*
+          if-no-files-found: error
+
+  package-windows:
+    runs-on: windows-latest
+    needs: build
+    if: needs.build.outputs.should_build == 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download base artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-base
+          path: dist
+
+      - name: Build Windows installers
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) {
+            $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) {
+              $iscc = $defaultPath
+            } else {
+              choco install innosetup -y --no-progress
+              $iscc = $defaultPath
+            }
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe not found"
+          }
+
+          $version = "${{ needs.build.outputs.version }}"
+          $distDir = (Resolve-Path "dist").Path
+
+          foreach ($arch in @("amd64", "arm64")) {
+            $binary = Join-Path $distDir "fto-windows-$arch.exe"
+            $outBase = "fto-windows-$arch-setup"
+            & $iscc `
+              "/DAppVersion=$version" `
+              "/DArch=$arch" `
+              "/DBinaryPath=$binary" `
+              "/DOutputDir=$distDir" `
+              "/DOutputBaseFilename=$outBase" `
+              "packaging\windows\fto.iss"
+            if ($LASTEXITCODE -ne 0) {
+              throw "ISCC failed for $arch with exit code $LASTEXITCODE"
+            }
+          }
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/fto-windows-*-setup.exe
+          if-no-files-found: error
+
+  package-macos:
+    runs-on: macos-latest
+    needs: build
+    if: needs.build.outputs.should_build == 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download base artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-base
+          path: dist
+
+      - name: Build macOS pkg installers
+        run: |
+          VERSION="${{ needs.build.outputs.version }}"
+          for arch in amd64 arm64; do
+            bash packaging/macos/build-pkg.sh \
+              "$VERSION" \
+              "$arch" \
+              "dist/fto-darwin-${arch}" \
+              "dist/fto-darwin-${arch}.pkg"
+          done
+
+      - name: Upload macOS installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/fto-darwin-*.pkg
+          if-no-files-found: error
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: [build, package-windows, package-macos]
+    if: needs.build.outputs.should_build == 'true'
+    steps:
+      - name: Download base artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-base
+          path: dist
+
+      - name: Download Windows installers
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-windows
+          path: dist
+
+      - name: Download macOS installers
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-macos
+          path: dist
+
+      - name: Generate checksums
         run: |
           cd dist
           sha256sum fto-* > checksums.txt
 
       - name: Publish GitHub Release
-        if: steps.resolve.outputs.should_build == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.resolve.outputs.tag }}
+          tag_name: ${{ needs.build.outputs.tag }}
           target_commitish: ${{ github.sha }}
           files: dist/*
           generate_release_notes: true
-          prerelease: ${{ contains(steps.resolve.outputs.tag, '-') }}
+          prerelease: ${{ contains(needs.build.outputs.tag, '-') }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
