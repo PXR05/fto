@@ -1,0 +1,110 @@
+package config
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+const (
+	DefaultChunkSize         = 64 * 1024
+	MinChunkSize             = 4 * 1024
+	MaxChunkSize             = 4 * 1024 * 1024
+	DefaultLANDiscoveryPort  = 45871
+	DefaultNATMapTimeout     = 2 * time.Second
+	DefaultGatherTimeout     = 4 * time.Second
+	DefaultDirectDialTimeout = 2500 * time.Millisecond
+	DefaultIdleTimeout       = 30 * time.Second
+)
+
+var DefaultSTUNServers = []string{
+	"stun:stun.l.google.com:19302",
+	"stun:stun.cloudflare.com:3478",
+	"stun:stun1.l.google.com:19302",
+}
+
+type Config struct {
+	ChunkSize         int
+	STUNServers       []string
+	TURNServers       []string
+	SignalURL         string
+	EnableLAN         bool
+	LANDiscoveryPort  int
+	EnableNATMap      bool
+	NATMapTimeout     time.Duration
+	GatherTimeout     time.Duration
+	DirectDialTimeout time.Duration
+	IdleTimeout       time.Duration
+	OutputDir         string
+	Compress          bool
+	ForceICE          bool
+	IncludeLoopback   bool
+}
+
+func Default() Config {
+	stun := make([]string, len(DefaultSTUNServers))
+	copy(stun, DefaultSTUNServers)
+	return Config{
+		ChunkSize:         DefaultChunkSize,
+		STUNServers:       stun,
+		EnableLAN:         true,
+		LANDiscoveryPort:  DefaultLANDiscoveryPort,
+		EnableNATMap:      true,
+		NATMapTimeout:     DefaultNATMapTimeout,
+		GatherTimeout:     DefaultGatherTimeout,
+		DirectDialTimeout: DefaultDirectDialTimeout,
+		IdleTimeout:       DefaultIdleTimeout,
+		OutputDir:         ".",
+	}
+}
+
+func (c Config) Validate() error {
+	if c.ChunkSize < MinChunkSize || c.ChunkSize > MaxChunkSize {
+		return fmt.Errorf("chunk size %d out of range [%d, %d]", c.ChunkSize, MinChunkSize, MaxChunkSize)
+	}
+	if c.LANDiscoveryPort < 1 || c.LANDiscoveryPort > 65535 {
+		return fmt.Errorf("invalid LAN discovery port %d", c.LANDiscoveryPort)
+	}
+	if c.IdleTimeout <= 0 {
+		return fmt.Errorf("idle timeout must be positive")
+	}
+	if c.GatherTimeout <= 0 {
+		return fmt.Errorf("gather timeout must be positive")
+	}
+	if c.DirectDialTimeout <= 0 {
+		return fmt.Errorf("direct dial timeout must be positive")
+	}
+	if strings.TrimSpace(c.OutputDir) == "" {
+		return fmt.Errorf("output directory cannot be empty")
+	}
+	return nil
+}
+
+func (c Config) WithDefaults() Config {
+	d := Default()
+	if c.ChunkSize == 0 {
+		c.ChunkSize = d.ChunkSize
+	}
+	if c.STUNServers == nil {
+		c.STUNServers = d.STUNServers
+	}
+	if c.LANDiscoveryPort == 0 {
+		c.LANDiscoveryPort = d.LANDiscoveryPort
+	}
+	if c.NATMapTimeout == 0 {
+		c.NATMapTimeout = d.NATMapTimeout
+	}
+	if c.GatherTimeout == 0 {
+		c.GatherTimeout = d.GatherTimeout
+	}
+	if c.DirectDialTimeout == 0 {
+		c.DirectDialTimeout = d.DirectDialTimeout
+	}
+	if c.IdleTimeout == 0 {
+		c.IdleTimeout = d.IdleTimeout
+	}
+	if c.OutputDir == "" {
+		c.OutputDir = d.OutputDir
+	}
+	return c
+}

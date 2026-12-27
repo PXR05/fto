@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "VERSION"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          else
+            RAW="$(tr -d '[:space:]' < VERSION)"
+            if [ -z "$RAW" ]; then
+              echo "VERSION file is empty." >&2
+              exit 1
+            fi
+            VERSION="${RAW#v}"
+            TAG="v${VERSION}"
+          fi
+
+          API_URL="https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}"
+          STATUS="$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${GITHUB_TOKEN}" "$API_URL")"
+          if [ "$STATUS" = "200" ]; then
+            echo "Release ${TAG} already exists. Skipping build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        if: steps.resolve.outputs.should_build == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        if: steps.resolve.outputs.should_build == 'true'
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Build binaries
+        if: steps.resolve.outputs.should_build == 'true'
+        run: |
+          mkdir -p dist
+          VERSION="${{ steps.resolve.outputs.version }}"
+          LDFLAGS="-s -w -X fto/internal/cli.Version=${VERSION}"
+
+          for target in \
+            "windows amd64 .exe" \
+            "windows arm64 .exe" \
+            "darwin amd64 " \
+            "darwin arm64 " \
+            "linux amd64 " \
+            "linux arm64 "; do
+            set -- $target
+            GOOS="$1" GOARCH="$2" EXT="$3"
+            OUT="dist/fto-${GOOS}-${GOARCH}${EXT}"
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags "$LDFLAGS" -o "$OUT" .
+          done
+
+      - name: Package Linux AppImages
+        if: steps.resolve.outputs.should_build == 'true'
+        run: |
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          curl -fsSL -o runtime-aarch64 https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-aarch64
+
+          package_appimage() {
+            GOARCH="$1"
+            AI_ARCH="$2"
+            RUNTIME_FLAG="$3"
+            APPDIR="AppDir-${GOARCH}"
+            rm -rf "$APPDIR"
+            mkdir -p "$APPDIR/usr/bin"
+            cp "dist/fto-linux-${GOARCH}" "$APPDIR/usr/bin/fto"
+            chmod +x "$APPDIR/usr/bin/fto"
+            cp docs/favicon.svg "$APPDIR/fto.svg"
+
+            cat > "$APPDIR/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/fto" "$@"
+          EOF
+            chmod +x "$APPDIR/AppRun"
+
+            cat > "$APPDIR/fto.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=fto
+          Comment=Direct peer-to-peer file transfer
+          Exec=fto
+          Icon=fto
+          Terminal=true
+          Categories=Network;FileTransfer;
+          EOF
+
+            ARCH="$AI_ARCH" ./appimagetool --appimage-extract-and-run $RUNTIME_FLAG "$APPDIR" "dist/fto-linux-${GOARCH}.AppImage"
+          }
+
+          package_appimage amd64 x86_64 ""
+          package_appimage arm64 aarch64 "--runtime-file runtime-aarch64"
+
+      - name: Generate checksums
+        if: steps.resolve.outputs.should_build == 'true'
+        run: |
+          cd dist
+          sha256sum fto-* > checksums.txt
+
+      - name: Publish GitHub Release
+        if: steps.resolve.outputs.should_build == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.resolve.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(steps.resolve.outputs.tag, '-') }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

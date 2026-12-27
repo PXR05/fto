@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>fto - P2P file transfer</title>
+  <meta name="description"
+    content="Direct peer-to-peer file transfer in Go over QUIC with fingerprint pinning, LAN discovery, NAT-PMP/UPnP mapping, and ICE UDP hole punching." />
+  <meta name="theme-color" content="#090a0c" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./app.js" defer></script>
+</head>
+
+<body id="top">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="#top" aria-label="fto home">
+        <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <path d="M12 12h40v8H20v8h24v8H20v16h-8V12Z" fill="currentColor" />
+          <rect x="44" y="44" width="8" height="8" fill="#d9ff4d" />
+        </svg>
+        <span class="brand-name">fto</span>
+      </a>
+
+      <nav class="nav" aria-label="Primary">
+        <a href="#how">How it works</a>
+        <a href="#guide">Quick guide</a>
+        <a class="nav-gh" href="https://github.com/PXR05/ft_0" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero shell" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <h1 id="hero-title">Send files straight<br />through NAT.</h1>
+        <p class="hero-lead">
+          Direct peer-to-peer transfer in a single Go binary. Sends files over QUIC with fingerprint
+          pinning, LAN discovery, UPnP port mapping, and ICE UDP hole punching without a relay server.
+        </p>
+
+        <div class="hero-actions">
+          <div class="split-download" id="dl-split">
+            <a class="btn btn-primary split-main" id="hero-dl-btn" href="https://github.com/PXR05/ft_0/releases/latest">
+              Download
+            </a>
+            <button class="btn btn-primary split-toggle" id="dl-picker-trigger" type="button"
+              popovertarget="dl-picker-panel" aria-expanded="false" aria-label="Choose OS and architecture">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+
+            <div id="dl-picker-panel" popover="auto" class="dl-popover">
+              <div class="dl-group">
+                <span class="dl-group-label" id="dl-os-label">Operating system</span>
+                <div class="seg-group" role="group" aria-labelledby="dl-os-label">
+                  <button type="button" class="seg-btn" data-os="windows" aria-pressed="true">Windows</button>
+                  <button type="button" class="seg-btn" data-os="macos" aria-pressed="false">macOS</button>
+                  <button type="button" class="seg-btn" data-os="linux" aria-pressed="false">Linux</button>
+                </div>
+              </div>
+
+              <div class="dl-group">
+                <span class="dl-group-label" id="dl-arch-label">Architecture</span>
+                <div class="seg-group" role="group" aria-labelledby="dl-arch-label">
+                  <button type="button" class="seg-btn" data-arch="amd64" aria-pressed="true">x64</button>
+                  <button type="button" class="seg-btn" data-arch="arm64" aria-pressed="false">ARM64</button>
+                </div>
+              </div>
+
+              <div class="dl-group" id="dl-pkg-row" hidden>
+                <span class="dl-group-label" id="dl-pkg-label">Linux format</span>
+                <div class="seg-group" role="group" aria-labelledby="dl-pkg-label">
+                  <button type="button" class="seg-btn" data-pkg="binary" aria-pressed="true">Binary</button>
+                  <button type="button" class="seg-btn" data-pkg="appimage" aria-pressed="false">AppImage</button>
+                </div>
+              </div>
+
+              <div class="dl-popover-foot">
+                <span class="dl-asset-name" id="dl-asset-name">fto-windows-amd64.exe</span>
+                <a class="dl-all-link" href="https://github.com/PXR05/ft_0/releases/latest" target="_blank"
+                  rel="noopener noreferrer">
+                  All releases ↗
+                </a>
+              </div>
+            </div>
+          </div>
+
+          <a class="btn btn-secondary" href="#guide">Quick guide ↓</a>
+        </div>
+      </div>
+
+      <div class="hero-visual" aria-hidden="true">
+        <div class="hero-aura"></div>
+        <svg class="link-svg" viewBox="0 0 1100 280" fill="none">
+          <defs>
+            <linearGradient id="fade-h" x1="0" y1="0" x2="1100" y2="0" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#2e3340" stop-opacity="0" />
+              <stop offset="12%" stop-color="#2e3340" stop-opacity="1" />
+              <stop offset="88%" stop-color="#2e3340" stop-opacity="1" />
+              <stop offset="100%" stop-color="#2e3340" stop-opacity="0" />
+            </linearGradient>
+            <linearGradient id="beam-grad" x1="180" y1="0" x2="920" y2="0" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#d9ff4d" stop-opacity="0.2" />
+              <stop offset="22%" stop-color="#d9ff4d" stop-opacity="0.95" />
+              <stop offset="50%" stop-color="#4ade80" stop-opacity="0.95" />
+              <stop offset="78%" stop-color="#d9ff4d" stop-opacity="0.95" />
+              <stop offset="100%" stop-color="#4ade80" stop-opacity="0.2" />
+            </linearGradient>
+            <linearGradient id="probe-fade" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.08" />
+              <stop offset="50%" stop-color="#f59e0b" stop-opacity="0.45" />
+              <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.08" />
+            </linearGradient>
+            <linearGradient id="wall-fade-top" x1="0" y1="68" x2="0" y2="134" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#2e3340" stop-opacity="0" />
+              <stop offset="100%" stop-color="#2e3340" stop-opacity="1" />
+            </linearGradient>
+            <linearGradient id="wall-fade-bot" x1="0" y1="186" x2="0" y2="252" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#2e3340" stop-opacity="1" />
+              <stop offset="100%" stop-color="#2e3340" stop-opacity="0" />
+            </linearGradient>
+            <filter id="beam-glow" x="-15%" y="-120%" width="130%" height="340%">
+              <feGaussianBlur stdDeviation="4" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+
+          <path id="arc-stun-a" d="M 190 132 Q 300 42, 514 42" stroke="url(#probe-fade)" stroke-width="1"
+            stroke-dasharray="3 5" />
+          <path id="arc-stun-b" d="M 910 132 Q 800 42, 586 42" stroke="url(#probe-fade)" stroke-width="1"
+            stroke-dasharray="3 5" />
+
+          <g class="stun-apex">
+            <path d="M 514 31 A 15 15 0 0 0 514 53" stroke="#f59e0b" stroke-opacity="0.4" stroke-width="1.2"
+              stroke-linecap="round" />
+            <path d="M 586 31 A 15 15 0 0 1 586 53" stroke="#f59e0b" stroke-opacity="0.4" stroke-width="1.2"
+              stroke-linecap="round" />
+            <rect x="522" y="24" width="56" height="36" rx="8" fill="#0d0f14" stroke="#2e3340" stroke-width="1.2" />
+            <rect x="528" y="30" width="44" height="10" rx="3" fill="#171a21" stroke="#262b38" stroke-width="0.8" />
+            <rect x="528" y="44" width="44" height="10" rx="3" fill="#171a21" stroke="#262b38" stroke-width="0.8" />
+            <circle cx="534" cy="35" r="1.8" fill="#f59e0b" />
+            <circle cx="534" cy="49" r="1.8" fill="#f59e0b" fill-opacity="0.55" />
+            <line x1="542" y1="35" x2="565" y2="35" stroke="#2e3340" stroke-width="1.5" stroke-linecap="round" />
+            <line x1="542" y1="49" x2="559" y2="49" stroke="#2e3340" stroke-width="1.5" stroke-linecap="round" />
+          </g>
+
+          <path d="M 0 88 C 180 88, 260 160, 350 160 L 750 160 C 840 160, 920 88, 1100 88" stroke="url(#fade-h)"
+            stroke-width="1" opacity="0.45" />
+          <path d="M 0 232 C 180 232, 260 160, 350 160 L 750 160 C 840 160, 920 232, 1100 232" stroke="url(#fade-h)"
+            stroke-width="1" opacity="0.45" />
+
+          <line x1="0" y1="160" x2="1100" y2="160" stroke="url(#fade-h)" stroke-width="1" />
+
+          <g class="nat-barrier">
+            <rect x="346" y="68" width="8" height="66" rx="4" fill="url(#wall-fade-top)" />
+            <line x1="338" y1="138" x2="362" y2="138" stroke="#d9ff4d" stroke-opacity="0.7" stroke-width="1.5" stroke-linecap="round" />
+            <rect x="342" y="140" width="16" height="40" rx="2" fill="#d9ff4d" fill-opacity="0.07" />
+            <line x1="338" y1="182" x2="362" y2="182" stroke="#d9ff4d" stroke-opacity="0.7" stroke-width="1.5" stroke-linecap="round" />
+            <rect x="346" y="186" width="8" height="66" rx="4" fill="url(#wall-fade-bot)" />
+          </g>
+
+          <g class="nat-barrier">
+            <rect x="746" y="68" width="8" height="66" rx="4" fill="url(#wall-fade-top)" />
+            <line x1="738" y1="138" x2="762" y2="138" stroke="#4ade80" stroke-opacity="0.7" stroke-width="1.5" stroke-linecap="round" />
+            <rect x="742" y="140" width="16" height="40" rx="2" fill="#4ade80" fill-opacity="0.07" />
+            <line x1="738" y1="182" x2="762" y2="182" stroke="#4ade80" stroke-opacity="0.7" stroke-width="1.5" stroke-linecap="round" />
+            <rect x="746" y="186" width="8" height="66" rx="4" fill="url(#wall-fade-bot)" />
+          </g>
+
+          <line x1="196" y1="160" x2="904" y2="160" stroke="url(#beam-grad)" stroke-width="2"
+            filter="url(#beam-glow)" />
+
+          <g class="signal-pulses">
+            <line class="chunk-pulse c1" x1="196" y1="160" x2="904" y2="160" stroke="#d9ff4d" stroke-width="2.5"
+              stroke-dasharray="48 660" stroke-linecap="round" />
+            <line class="chunk-pulse c2" x1="196" y1="160" x2="904" y2="160" stroke="#4ade80" stroke-width="2.5"
+              stroke-dasharray="36 672" stroke-linecap="round" />
+            <circle class="punch-dot punch-left" cx="196" cy="160" r="3.5" fill="#f59e0b" />
+            <circle class="punch-dot punch-right" cx="904" cy="160" r="3.5" fill="#f59e0b" />
+            <circle class="stun-dot stun-left" cx="0" cy="0" r="3" fill="#f59e0b">
+              <animateMotion dur="3.4s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.55;1"
+                keyPoints="0;1;1">
+                <mpath href="#arc-stun-a" />
+              </animateMotion>
+            </circle>
+            <circle class="stun-dot stun-right" cx="0" cy="0" r="3" fill="#f59e0b">
+              <animateMotion dur="3.4s" repeatCount="indefinite" calcMode="linear" keyTimes="0;0.55;1"
+                keyPoints="0;1;1">
+                <mpath href="#arc-stun-b" />
+              </animateMotion>
+            </circle>
+          </g>
+
+          <circle cx="550" cy="160" r="5" fill="#4ade80" filter="url(#beam-glow)" />
+
+          <g class="peer">
+            <rect x="108" y="128" width="90" height="64" rx="12" fill="#090a0c" stroke="#2e3340" stroke-width="1" />
+            <circle cx="126" cy="146" r="3.5" fill="#d9ff4d" />
+            <rect x="138" y="143" width="38" height="6" rx="3" fill="#2e3340" />
+            <rect x="122" y="160" width="60" height="5" rx="2.5" fill="#1f222a" />
+            <rect x="122" y="172" width="42" height="5" rx="2.5" fill="#1f222a" />
+          </g>
+
+          <g class="peer">
+            <rect x="902" y="128" width="90" height="64" rx="12" fill="#090a0c" stroke="#2e3340" stroke-width="1" />
+            <circle cx="920" cy="146" r="3.5" fill="#4ade80" />
+            <rect x="932" y="143" width="38" height="6" rx="3" fill="#2e3340" />
+            <rect x="916" y="160" width="60" height="5" rx="2.5" fill="#1f222a" />
+            <rect x="916" y="172" width="42" height="5" rx="2.5" fill="#1f222a" />
+          </g>
+        </svg>
+      </div>
+    </section>
+
+    <section class="ledger-section shell" id="how" aria-labelledby="how-title">
+      <div class="ledger-aside">
+        <h2 id="how-title">Zero relay.<br />Zero upload cap.</h2>
+        <p>
+          Peers exchange a short code or compact binary ticket, punch through NAT, and stream bytes directly over
+          encrypted QUIC.
+        </p>
+      </div>
+
+      <dl class="ledger">
+        <div class="ledger-row">
+          <dt>NAT traversal</dt>
+          <dd>Tries 1-step LAN UDP broadcast discovery and NAT-PMP/UPnP port mapping first, then falls back to
+            simultaneous ICE/STUN UDP hole punching.</dd>
+        </div>
+        <div class="ledger-row">
+          <dt>Pinned TLS 1.3</dt>
+          <dd>Generates an ephemeral Ed25519 certificate and 64-bit session token per transfer. Peers compare the
+            truncated 128-bit SHA-256 certificate fingerprint in constant time before exchanging file metadata.</dd>
+        </div>
+        <div class="ledger-row">
+          <dt>Verified &amp; resumable</dt>
+          <dd>Streams incoming bytes into a hidden <code>.fto.part</code> file while computing SHA-256. Interrupted
+            single-file transfers check their prefix hash and resume from that byte offset.</dd>
+        </div>
+        <div class="ledger-row">
+          <dt>Folders &amp; safety</dt>
+          <dd>Streams directories and multi-file bundles as tar archives with optional <code>--compress</code> gzip.
+            Extraction rejects symlinks, device nodes, path traversal, and reserved Windows device names.</dd>
+        </div>
+        <div class="ledger-row">
+          <dt>Self-updating binary</dt>
+          <dd>Run <code>fto update</code> or press <code>u</code> in the TUI menu. Fetches the matching release asset,
+            verifies <code>checksums.txt</code>, and replaces the binary in place.</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="guide-section shell" id="guide" aria-labelledby="guide-title">
+      <div class="guide-head">
+        <h2 id="guide-title">Quick guide</h2>
+        <p class="guide-sub">Run <code>fto</code> with no arguments to open the interactive TUI, or use the CLI
+          directly.</p>
+      </div>
+
+      <div class="guide-steps">
+        <div class="guide-step">
+          <span class="step-label">Send a file or folder</span>
+          <div class="code-line">
+            <code id="cmd-snd">fto send ./folder</code>
+            <button type="button" class="copy-btn" data-copy-target="cmd-snd">Copy</button>
+          </div>
+          <p class="step-note">Prints a short LAN code and an <code>fto:...</code> offer ticket. Add
+            <code>--compress</code> for gzip.
+          </p>
+        </div>
+
+        <div class="guide-step">
+          <span class="step-label">Receive</span>
+          <div class="code-line">
+            <code id="cmd-rcv">fto receive abcd-2345</code>
+            <button type="button" class="copy-btn" data-copy-target="cmd-rcv">Copy</button>
+          </div>
+          <p class="step-note">Pass the LAN code on a local network, or paste the <code>fto:...</code> ticket over the
+            internet.</p>
+        </div>
+
+        <div class="guide-step">
+          <span class="step-label">Update in place</span>
+          <div class="code-line">
+            <code id="cmd-upd">fto update</code>
+            <button type="button" class="copy-btn" data-copy-target="cmd-upd">Copy</button>
+          </div>
+          <p class="step-note">Verifies <code>checksums.txt</code> and replaces the current binary from the latest
+            GitHub release.</p>
+        </div>
+      </div>
+
+      <p class="source-note">
+        Build from source: <code>go build -o fto .</code> (requires Go, no CGO).
+      </p>
+    </section>
+  </main>
+
+  <footer class="footer shell">
+    <span class="footer-brand">
+      <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <path d="M12 12h40v8H20v8h24v8H20v16h-8V12Z" fill="currentColor" />
+        <rect x="44" y="44" width="8" height="8" fill="#d9ff4d" />
+      </svg>
+      <span>fto</span>
+    </span>
+    <nav class="footer-nav" aria-label="Footer">
+      <a href="https://github.com/PXR05/ft_0" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://github.com/PXR05/ft_0/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+      <a href="https://github.com/PXR05/ft_0/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT
+        License</a>
+    </nav>
+  </footer>
+</body>
+
+</html>

@@ -1,0 +1,137 @@
+package crypto
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"math/big"
+	"time"
+)
+
+const (
+	ALPNProtocol    = "fto/1"
+	FingerprintSize = 16
+)
+
+var (
+	ErrMissingPeerCertificate = errors.New("peer did not present a TLS certificate")
+	ErrFingerprintMismatch    = errors.New("peer certificate fingerprint mismatch")
+)
+
+type Identity struct {
+	Certificate tls.Certificate
+	Fingerprint [FingerprintSize]byte
+}
+
+func NewIdentity() (*Identity, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("generate ed25519 key: %w", err)
+	}
+
+	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
+	serial, err := rand.Int(rand.Reader, serialLimit)
+	if err != nil {
+		return nil, fmt.Errorf("generate serial number: %w", err)
+	}
+
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "fto-ephemeral"},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		return nil, fmt.Errorf("create self-signed certificate: %w", err)
+	}
+
+	sum := sha256.Sum256(der)
+	var fp [FingerprintSize]byte
+	copy(fp[:], sum[:FingerprintSize])
+	return &Identity{
+		Certificate: tls.Certificate{
+			Certificate: [][]byte{der},
+			PrivateKey:  priv,
+		},
+		Fingerprint: fp,
+	}, nil
+}
+
+func (id *Identity) FingerprintBase64() string {
+	return base64.RawURLEncoding.EncodeToString(id.Fingerprint[:])
+}
+
+func DecodeFingerprint(s string) ([]byte, error) {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return nil, fmt.Errorf("decode fingerprint: %w", err)
+	}
+	if len(b) != FingerprintSize {
+		return nil, fmt.Errorf("invalid fingerprint length %d (want %d)", len(b), FingerprintSize)
+	}
+	return b, nil
+}
+
+func GenerateToken() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate token: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func (id *Identity) ServerTLSConfig(expectedPeerFP []byte) *tls.Config {
+	cfg := &tls.Config{
+		Certificates: []tls.Certificate{id.Certificate},
+		MinVersion:   tls.VersionTLS13,
+		NextProtos:   []string{ALPNProtocol},
+	}
+	if len(expectedPeerFP) > 0 {
+		pinned := make([]byte, len(expectedPeerFP))
+		copy(pinned, expectedPeerFP)
+		cfg.ClientAuth = tls.RequireAnyClientCert
+		cfg.VerifyPeerCertificate = verifyFingerprintFunc(pinned)
+	}
+	return cfg
+}
+
+func (id *Identity) ClientTLSConfig(expectedPeerFP []byte) (*tls.Config, error) {
+	if len(expectedPeerFP) != FingerprintSize {
+		return nil, fmt.Errorf("expected peer fingerprint must be %d bytes, got %d", FingerprintSize, len(expectedPeerFP))
+	}
+	pinned := make([]byte, len(expectedPeerFP))
+	copy(pinned, expectedPeerFP)
+	return &tls.Config{
+		Certificates:          []tls.Certificate{id.Certificate},
+		MinVersion:            tls.VersionTLS13,
+		NextProtos:            []string{ALPNProtocol},
+		InsecureSkipVerify:    true,
+		VerifyPeerCertificate: verifyFingerprintFunc(pinned),
+	}, nil
+}
+
+func verifyFingerprintFunc(expected []byte) func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+	return func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		if len(rawCerts) == 0 {
+			return ErrMissingPeerCertificate
+		}
+		sum := sha256.Sum256(rawCerts[0])
+		if subtle.ConstantTimeCompare(sum[:FingerprintSize], expected) != 1 {
+			return ErrFingerprintMismatch
+		}
+		return nil
+	}
+}
