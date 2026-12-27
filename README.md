@@ -10,7 +10,7 @@ Direct peer-to-peer file transfer in Go. Sends files over QUIC and TLS 1.3 with 
 
 ## Install
 
-Download a binary for Windows, macOS, Linux, or Linux AppImage (`amd64` / `arm64`) from [Releases](https://github.com/PXR05/ft_0/releases), or build from source:
+Download a binary for Windows, macOS, Linux, or Linux AppImage (`amd64` / `arm64`) from [Releases](https://github.com/PXR05/fto/releases), or build from source:
 
 ```bash
 go build -o fto .
