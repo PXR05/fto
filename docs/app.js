@@ -1,5 +1,5 @@
 (() => {
-  const repo = "PXR05/ft_0";
+  const repo = "PXR05/fto";
   const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
   const fallbackReleaseUrl = `https://github.com/${repo}/releases/latest`;
 

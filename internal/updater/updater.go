@@ -16,7 +16,7 @@ import (
 	"strings"
 )
 
-const Repo = "PXR05/ft_0"
+const Repo = "PXR05/fto"
 
 var APIBase = "https://api.github.com"
 
