@@ -286,11 +286,22 @@ func (s *sendScreen) View() string {
 			b.WriteString(styleMuted.Render(s.statusNote))
 			help = "esc: cancel"
 		} else {
-			b.WriteString("LAN: " + styleAccent.Render(s.host.Code))
+			codeLabel := "LAN Code: "
+			if s.host.SignalActive {
+				codeLabel = "Code: "
+			}
+			b.WriteString(codeLabel + styleAccent.Render(s.host.Code))
 			if s.host.HasUPnP {
 				b.WriteString("  " + styleSuccess.Render("UPnP mapped"))
 			}
-			b.WriteString("\n" + styleMuted.Render(s.host.CandidateSummary) + "\n\n")
+			b.WriteString("\n" + styleMuted.Render(s.host.CandidateSummary) + "\n")
+			if s.cfg.SignalURL == "" {
+				b.WriteString(styleMuted.Render("Signal: off (LAN / ticket only)") + "\n\n")
+			} else if s.host.SignalWarning != "" {
+				b.WriteString(styleWarning.Render("Signal unreachable — LAN / ticket fallback") + "\n\n")
+			} else {
+				b.WriteString(styleMuted.Render("Signal: "+s.cfg.SignalURL+" (--signal / --no-signal)") + "\n\n")
+			}
 			b.WriteString("Offer:\n")
 			b.WriteString(styleBox.Render(WrapText(s.host.EncodedOffer, max(30, s.width-10))) + "\n\n")
 			b.WriteString("Answer:\n")

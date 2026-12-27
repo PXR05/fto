@@ -40,6 +40,8 @@ type PendingHost struct {
 	Offer            *signaling.Offer
 	EncodedOffer     string
 	HasUPnP          bool
+	SignalActive     bool
+	SignalWarning    string
 	CandidateSummary string
 
 	cfg       config.Config
@@ -376,12 +378,20 @@ func (p *PeerConnector) HostSession(ctx context.Context) (*PendingHost, error) {
 
 	if p.cfg.SignalURL != "" {
 		sig := signaling.NewHTTPSignaler(p.cfg.SignalURL)
-		if err := sig.PublishOffer(ctx, code, h.Offer); err != nil {
+		pubCtx, cancelPub := context.WithTimeout(ctx, 5*time.Second)
+		err := sig.PublishOffer(pubCtx, code, h.Offer)
+		cancelPub()
+		if err != nil {
 			_ = sig.Close()
-			_ = h.Close()
-			return nil, fmt.Errorf("publish offer to signaling server: %w", err)
+			if !p.cfg.EnableLAN && len(h.Offer.Direct) == 0 && h.Offer.Ufrag == "" {
+				_ = h.Close()
+				return nil, fmt.Errorf("publish offer to signaling server: %w", err)
+			}
+			h.SignalWarning = err.Error()
+		} else {
+			h.signaler = sig
+			h.SignalActive = true
 		}
-		h.signaler = sig
 	}
 
 	return h, nil
@@ -403,9 +413,21 @@ func (p *PeerConnector) JoinSession(ctx context.Context, codeOrOffer string, onA
 		if p.cfg.SignalURL != "" {
 			sig = signaling.NewHTTPSignaler(p.cfg.SignalURL)
 			defer sig.Close()
-			offer, err = sig.FetchOffer(ctx, code)
+			fetchCtx, cancelFetch := context.WithTimeout(ctx, 5*time.Second)
+			offer, err = sig.FetchOffer(fetchCtx, code)
+			cancelFetch()
 			if err != nil {
-				return nil, "", fmt.Errorf("fetch offer: %w", err)
+				if p.cfg.EnableLAN {
+					discCtx, cancel := context.WithTimeout(ctx, p.cfg.DirectDialTimeout)
+					offer, err = signaling.DiscoverLAN(discCtx, code, p.cfg.LANDiscoveryPort)
+					cancel()
+					if err != nil {
+						return nil, "", fmt.Errorf("fetch offer and LAN discovery failed: %w", err)
+					}
+					sig = nil
+				} else {
+					return nil, "", fmt.Errorf("fetch offer: %w", err)
+				}
 			}
 		} else if p.cfg.EnableLAN {
 			discCtx, cancel := context.WithTimeout(ctx, p.cfg.DirectDialTimeout)
@@ -468,8 +490,7 @@ func (p *PeerConnector) JoinSession(ctx context.Context, codeOrOffer string, onA
 			_ = agent.Close()
 			return nil, "", fmt.Errorf("publish answer: %w", err)
 		}
-	}
-	if onAnswerReady != nil {
+	} else if onAnswerReady != nil {
 		onAnswerReady(encodedAns)
 	}
 

@@ -33,6 +33,8 @@ func runSend(args []string) int {
 		return 2
 	}
 
+	printSignalNotice(cfg.SignalURL)
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -44,14 +46,21 @@ func runSend(args []string) int {
 	}
 	defer host.Close()
 
-	fmt.Printf("LAN Code: %s\n", host.Code)
+	if host.SignalWarning != "" {
+		fmt.Fprintf(os.Stderr, "warning: signaling unreachable (%s); falling back to LAN/manual ticket\n", host.SignalWarning)
+	}
+	if host.SignalActive {
+		fmt.Printf("Code: %s\n", host.Code)
+	} else {
+		fmt.Printf("LAN Code: %s\n", host.Code)
+	}
 	if host.HasUPnP {
 		fmt.Println("UPnP/NAT-PMP mapped: 1-step direct internet fast-path enabled")
 	}
 	fmt.Printf("Endpoints: %s\n", host.CandidateSummary)
 	fmt.Printf("Offer Ticket:\n%s\n\n", host.EncodedOffer)
 
-	if cfg.SignalURL == "" {
+	if !host.SignalActive {
 		fmt.Println("Waiting for receiver... (if behind NAT without UPnP, paste their fta:... answer and press Enter)")
 		go func() {
 			sc := bufio.NewScanner(os.Stdin)

@@ -40,12 +40,21 @@ In the TUI menu, press `u` when an update is available.
 fto                              # Launch TUI (Send / Receive)
 fto send report.pdf              # Send a file
 fto send --compress ./folder     # Send a gzipped folder bundle
-fto receive abcd-2345            # Receive via LAN code
+fto receive ABCD-2345            # Receive via code (internet or LAN)
 fto receive --yes fto:...        # Receive via offer ticket
 fto signal --addr :3000          # Optional signaling-only server
 ```
 
-Common flags: `--stun`, `--turn`, `--signal`, `--chunk-size`, `--output`, `--compress`, `--no-upnp`, `--no-lan`, `--force-ice`.
+Common flags: `--stun`, `--turn`, `--signal`, `--no-signal`, `--chunk-size`, `--output`, `--compress`, `--no-upnp`, `--no-lan`, `--force-ice`.
+
+## Signaling
+
+By default, `fto` uses `https://signal.fto.pxr0.dev` (signaling only — no file bytes pass through it) to enable 1-step codes over the internet.
+
+- Override with `--signal <url>` or `FTO_SIGNAL_URL=<url>`
+- Disable with `--no-signal` or `FTO_SIGNAL_URL=off` (LAN and manual tickets only)
+- If the signaling server is unreachable, `fto` automatically falls back to LAN discovery and manual `fto:...` / `fta:...` tickets.
+- Self-host with `fto signal --addr :3000` or deploy the Cloudflare Worker in [`worker/`](./worker).
 
 ## License
 

@@ -18,7 +18,7 @@ const (
 	OfferPrefix   = "fto:"
 	AnswerPrefix  = "fta:"
 
-	codeAlphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+	codeAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 )
 
 var (
@@ -53,16 +53,55 @@ type Signaler interface {
 	Close() error
 }
 
-func GenerateCode() string {
-	b := make([]byte, 8)
-	_, _ = rand.Read(b)
-	out := make([]byte, 9)
-	for i := 0; i < 4; i++ {
-		out[i] = codeAlphabet[int(b[i])%len(codeAlphabet)]
+var similarPairs = [][2]byte{
+	{'R', 'N'},
+	{'V', 'W'},
+	{'U', 'V'},
+	{'M', 'N'},
+	{'B', '8'},
+	{'S', '5'},
+	{'Z', '2'},
+	{'G', '6'},
+	{'G', 'C'},
+	{'3', '8'},
+	{'P', 'R'},
+	{'E', 'F'},
+	{'T', '7'},
+	{'A', '4'},
+}
+
+func isSimilarPair(a, b byte) bool {
+	if a == b {
+		return true
 	}
+	for _, p := range similarPairs {
+		if (a == p[0] && b == p[1]) || (a == p[1] && b == p[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+func GenerateCode() string {
+	out := make([]byte, 9)
 	out[4] = '-'
-	for i := 4; i < 8; i++ {
-		out[i+1] = codeAlphabet[int(b[i])%len(codeAlphabet)]
+	var prev byte
+	var b [1]byte
+	for i := 0; i < 8; i++ {
+		var ch byte
+		for {
+			_, _ = rand.Read(b[:])
+			ch = codeAlphabet[int(b[0])%len(codeAlphabet)]
+			if prev == 0 || !isSimilarPair(prev, ch) {
+				break
+			}
+		}
+		if i < 4 {
+			out[i] = ch
+		} else {
+			out[i+1] = ch
+		}
+		prev = ch
 	}
 	return string(out)
 }

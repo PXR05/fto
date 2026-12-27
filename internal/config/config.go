@@ -2,11 +2,13 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
 
 const (
+	DefaultSignalURL         = "https://signal.fto.pxr0.dev"
 	DefaultChunkSize         = 64 * 1024
 	MinChunkSize             = 4 * 1024
 	MaxChunkSize             = 4 * 1024 * 1024
@@ -44,9 +46,20 @@ type Config struct {
 func Default() Config {
 	stun := make([]string, len(DefaultSTUNServers))
 	copy(stun, DefaultSTUNServers)
+	signalURL := DefaultSignalURL
+	if raw, ok := os.LookupEnv("FTO_SIGNAL_URL"); ok {
+		trimmed := strings.TrimSpace(raw)
+		switch strings.ToLower(trimmed) {
+		case "", "off", "none", "false", "0":
+			signalURL = ""
+		default:
+			signalURL = trimmed
+		}
+	}
 	return Config{
 		ChunkSize:         DefaultChunkSize,
 		STUNServers:       stun,
+		SignalURL:         signalURL,
 		EnableLAN:         true,
 		LANDiscoveryPort:  DefaultLANDiscoveryPort,
 		EnableNATMap:      true,

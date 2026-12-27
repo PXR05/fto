@@ -15,6 +15,7 @@ func TestDirectQUICOverLoopback(t *testing.T) {
 	defer cancel()
 
 	cfg := config.Default()
+	cfg.SignalURL = ""
 	cfg.STUNServers = nil
 	cfg.EnableLAN = false
 	cfg.EnableNATMap = false
@@ -68,6 +69,7 @@ func TestICEHolePunchingAndQUICMutualTLS(t *testing.T) {
 	defer cancel()
 
 	cfg := config.Default()
+	cfg.SignalURL = ""
 	cfg.STUNServers = nil
 	cfg.EnableLAN = false
 	cfg.EnableNATMap = false
@@ -128,6 +130,7 @@ func TestRejectInvalidOfferTicket(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cfg := config.Default()
+	cfg.SignalURL = ""
 	cfg.EnableLAN = false
 	pc := NewPeerConnector(cfg, nil)
 	_, _, err := pc.JoinSession(ctx, signaling.OfferPrefix+"not-valid-base64!!!", nil)

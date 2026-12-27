@@ -15,7 +15,7 @@ import (
 	"fto/internal/updater"
 )
 
-var Version = "2.0.0"
+var Version string
 
 func Execute(args []string) int {
 	updater.CleanupOld()
@@ -76,17 +76,19 @@ func (s *stringListFlag) Set(v string) error {
 }
 
 type commonFlagValues struct {
-	stuns  stringListFlag
-	turns  stringListFlag
-	noUPnP bool
-	noLAN  bool
+	stuns    stringListFlag
+	turns    stringListFlag
+	noUPnP   bool
+	noLAN    bool
+	noSignal bool
 }
 
 func registerCommonFlags(fs *flag.FlagSet, cfg *config.Config) *commonFlagValues {
 	v := &commonFlagValues{}
 	fs.Var(&v.stuns, "stun", "STUN server URL(s), comma-separated or repeated")
 	fs.Var(&v.turns, "turn", "Optional TURN server URL(s) for symmetric NAT fallback")
-	fs.StringVar(&cfg.SignalURL, "signal", cfg.SignalURL, "Optional HTTP signaling server URL for 1-step internet codes")
+	fs.StringVar(&cfg.SignalURL, "signal", cfg.SignalURL, "HTTP signaling server URL (default: "+config.DefaultSignalURL+", override via FTO_SIGNAL_URL)")
+	fs.BoolVar(&v.noSignal, "no-signal", false, "Disable HTTP signaling server (LAN and manual tickets only)")
 	fs.IntVar(&cfg.ChunkSize, "chunk-size", cfg.ChunkSize, "Transfer chunk size in bytes")
 	fs.BoolVar(&cfg.ForceICE, "force-ice", cfg.ForceICE, "Skip direct LAN/UPnP fast-path and force ICE hole punching")
 	fs.BoolVar(&cfg.IncludeLoopback, "include-loopback", cfg.IncludeLoopback, "Include loopback candidates (for local testing)")
@@ -108,6 +110,21 @@ func (v *commonFlagValues) apply(cfg *config.Config) {
 	if v.noLAN {
 		cfg.EnableLAN = false
 	}
+	if v.noSignal {
+		cfg.SignalURL = ""
+	}
+}
+
+func printSignalNotice(signalURL string) {
+	if signalURL == "" {
+		fmt.Println("Signaling: disabled (LAN / manual tickets only)")
+		return
+	}
+	if signalURL == config.DefaultSignalURL {
+		fmt.Printf("Signaling: %s (default — override with --signal <url> or disable with --no-signal)\n", signalURL)
+		return
+	}
+	fmt.Printf("Signaling: %s\n", signalURL)
 }
 
 type cliReporter struct{}

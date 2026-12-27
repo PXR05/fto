@@ -65,7 +65,11 @@ type recvScreen struct {
 func newReceiveScreen(cfg config.Config, w, h int) *recvScreen {
 	in := textinput.New()
 	in.Focus()
-	in.Placeholder = "LAN code or fto:... offer"
+	if cfg.SignalURL != "" {
+		in.Placeholder = "Code (e.g. ABCD-2345) or fto:... offer"
+	} else {
+		in.Placeholder = "LAN code or fto:... offer"
+	}
 	in.CharLimit = 8192
 	in.Width = max(24, w-10)
 
@@ -285,7 +289,12 @@ func (r *recvScreen) View() string {
 	switch r.step {
 	case recvStepInput:
 		b.WriteString(styleAccent.Render("Enter code or offer") + "\n\n")
-		b.WriteString(r.input.View() + "\n")
+		b.WriteString(r.input.View() + "\n\n")
+		if r.cfg.SignalURL == "" {
+			b.WriteString(styleMuted.Render("Signal: off (LAN / ticket only)"))
+		} else {
+			b.WriteString(styleMuted.Render("Signal: " + r.cfg.SignalURL + " (--signal / --no-signal)"))
+		}
 		help = "ctrl+v: paste • enter: connect • esc: back"
 
 	case recvStepConnecting:

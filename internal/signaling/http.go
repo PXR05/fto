@@ -47,8 +47,10 @@ func (c *HTTPSignaler) PublishAnswer(ctx context.Context, code string, answer *A
 }
 
 func (c *HTTPSignaler) WaitAnswer(ctx context.Context, code string) (*Answer, error) {
-	ticker := time.NewTicker(300 * time.Millisecond)
-	defer ticker.Stop()
+	delay := 500 * time.Millisecond
+	const maxDelay = 3 * time.Second
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 
 	for {
 		var answer Answer
@@ -59,10 +61,23 @@ func (c *HTTPSignaler) WaitAnswer(ctx context.Context, code string) (*Answer, er
 		if err != ErrSessionNotFound {
 			return nil, err
 		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(delay)
+		if delay < maxDelay {
+			delay *= 2
+			if delay > maxDelay {
+				delay = maxDelay
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }

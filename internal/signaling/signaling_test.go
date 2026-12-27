@@ -81,6 +81,31 @@ func TestOfferAnswerCodecRoundTrip(t *testing.T) {
 	}
 }
 
+func TestGenerateCodeFormatAndNoSimilarAdjacent(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		code := GenerateCode()
+		if len(code) != 9 || code[4] != '-' {
+			t.Fatalf("unexpected code format: %q", code)
+		}
+		raw := code[:4] + code[5:]
+		for j := 0; j < len(raw); j++ {
+			ch := raw[j]
+			if (ch < 'A' || ch > 'Z') && (ch < '2' || ch > '9') {
+				t.Fatalf("invalid character %q in code %q", ch, code)
+			}
+			if ch == 'I' || ch == 'L' || ch == 'O' {
+				t.Fatalf("excluded character %q in code %q", ch, code)
+			}
+			if j > 0 && isSimilarPair(raw[j-1], ch) {
+				t.Fatalf("similar adjacent chars %q%q in code %q", raw[j-1], ch, code)
+			}
+		}
+		if NormalizeCode(code) != NormalizeCode(" "+code+" ") {
+			t.Fatalf("NormalizeCode mismatch for %q", code)
+		}
+	}
+}
+
 func TestLANDiscoveryLoopback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

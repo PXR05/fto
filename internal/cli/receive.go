@@ -35,7 +35,11 @@ func runReceive(args []string) int {
 	if fs.NArg() > 0 {
 		codeOrOffer = strings.TrimSpace(fs.Arg(0))
 	} else {
-		fmt.Print("Enter LAN code or paste fto:... offer ticket: ")
+		if cfg.SignalURL != "" {
+			fmt.Print("Enter code or paste fto:... offer ticket: ")
+		} else {
+			fmt.Print("Enter LAN code or paste fto:... offer ticket: ")
+		}
 		sc := bufio.NewScanner(os.Stdin)
 		sc.Buffer(make([]byte, 0, 64*1024), 64*1024)
 		if sc.Scan() {
@@ -46,6 +50,8 @@ func runReceive(args []string) int {
 		fmt.Fprintln(os.Stderr, "no code or offer ticket provided")
 		return 2
 	}
+
+	printSignalNotice(cfg.SignalURL)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
