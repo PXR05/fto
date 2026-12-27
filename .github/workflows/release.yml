@@ -132,10 +132,16 @@ jobs:
           VERSION="${{ steps.resolve.outputs.version }}"
 
           for arch in amd64 arm64; do
-            ARCH="$arch" VERSION="$VERSION" BINARY="dist/fto-linux-${arch}" \
-              nfpm package -f packaging/linux/nfpm.yaml -p deb -t "dist/fto-linux-${arch}.deb"
-            ARCH="$arch" VERSION="$VERSION" BINARY="dist/fto-linux-${arch}" \
-              nfpm package -f packaging/linux/nfpm.yaml -p rpm -t "dist/fto-linux-${arch}.rpm"
+            BINARY="dist/fto-linux-${arch}"
+            CFG="nfpm-${arch}.yaml"
+            sed \
+              -e "s|\${ARCH}|${arch}|g" \
+              -e "s|\${VERSION}|${VERSION}|g" \
+              -e "s|\${BINARY}|${BINARY}|g" \
+              packaging/linux/nfpm.yaml > "$CFG"
+            nfpm package -f "$CFG" -p deb -t "dist/fto-linux-${arch}.deb"
+            nfpm package -f "$CFG" -p rpm -t "dist/fto-linux-${arch}.rpm"
+            rm -f "$CFG"
           done
 
       - name: Upload base artifacts
