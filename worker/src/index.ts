@@ -1,5 +1,70 @@
 import { DurableObject } from "cloudflare:workers";
 
+export interface Env {
+  SIGNAL_HUB: DurableObjectNamespace<SignalHub>;
+}
+
+interface Offer {
+  v: number;
+  t: string;
+  fp: string;
+  d?: string[];
+  u?: string;
+  p?: string;
+  c?: string[];
+}
+
+interface Answer {
+  v: number;
+  fp: string;
+  u: string;
+  p: string;
+  c?: string[];
+}
+
+interface PresenceEntry {
+  peer_id: string;
+  name?: string;
+  fingerprint: string;
+  public_key: string;
+  addrs?: string[];
+  timestamp: number;
+  signature: string;
+}
+
+interface ConnectRequest {
+  from_peer_id: string;
+  code?: string;
+  offer: Offer;
+}
+
+interface SessionRow extends Record<string, SqlStorageValue> {
+  offer_json: string | null;
+  answer_json: string | null;
+  expires_at: number;
+}
+
+interface PresenceRow extends Record<string, SqlStorageValue> {
+  entry_json: string;
+  expires_at: number;
+}
+
+interface InboxRow extends Record<string, SqlStorageValue> {
+  req_json: string;
+}
+
+interface MinExpRow extends Record<string, SqlStorageValue> {
+  min_exp: number | null;
+}
+
+type ParseResult<T> =
+  | { data: T; error?: undefined; status?: undefined }
+  | { data?: undefined; error: string; status: number };
+
+type MutationResult =
+  | { status: number; error?: undefined }
+  | { status: number; error: string };
+
 const MAX_BODY_BYTES = 64 * 1024;
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const PRESENCE_TTL_MS = 45 * 1000;
@@ -10,25 +75,29 @@ const TICKET_VERSION = 2;
 
 const encoder = new TextEncoder();
 
-function normalizeCode(code) {
+function normalizeCode(code: string): string {
   return String(code || "").trim().toLowerCase();
 }
 
-function base64UrlToBytes(input) {
+function base64UrlToBytes(input: string): Uint8Array<ArrayBuffer> {
   if (typeof input !== "string" || input.length === 0) {
     throw new Error("invalid base64url");
   }
   const padded = input.replace(/-/g, "+").replace(/_/g, "/");
   const padLen = (4 - (padded.length % 4)) % 4;
   const bin = atob(padded + "=".repeat(padLen));
-  const out = new Uint8Array(bin.length);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
   for (let i = 0; i < bin.length; i++) {
     out[i] = bin.charCodeAt(i);
   }
   return out;
 }
 
-async function verifyEd25519(pubB64Url, message, sigB64Url) {
+async function verifyEd25519(
+  pubB64Url: string,
+  message: string,
+  sigB64Url: string,
+): Promise<boolean> {
   try {
     const pubBytes = base64UrlToBytes(pubB64Url);
     const sigBytes = base64UrlToBytes(sigB64Url);
@@ -53,28 +122,30 @@ async function verifyEd25519(pubB64Url, message, sigB64Url) {
   }
 }
 
-function validateOffer(offer) {
+function validateOffer(offer: unknown): string | null {
   if (!offer || typeof offer !== "object") return "invalid offer";
-  if (offer.v !== TICKET_VERSION) return `unsupported version ${offer.v}`;
-  if (!offer.t || typeof offer.t !== "string") return "missing token";
-  if (!offer.fp || typeof offer.fp !== "string") return "missing fingerprint";
-  const hasDirect = Array.isArray(offer.d) && offer.d.length > 0;
-  const hasICE = Boolean(offer.u) && Boolean(offer.p);
+  const o = offer as Partial<Offer>;
+  if (o.v !== TICKET_VERSION) return `unsupported version ${String(o.v)}`;
+  if (!o.t || typeof o.t !== "string") return "missing token";
+  if (!o.fp || typeof o.fp !== "string") return "missing fingerprint";
+  const hasDirect = Array.isArray(o.d) && o.d.length > 0;
+  const hasICE = Boolean(o.u) && Boolean(o.p);
   if (!hasDirect && !hasICE) {
     return "offer must contain direct addresses or ICE credentials";
   }
   return null;
 }
 
-function validateAnswer(answer) {
+function validateAnswer(answer: unknown): string | null {
   if (!answer || typeof answer !== "object") return "invalid answer";
-  if (answer.v !== TICKET_VERSION) return `unsupported version ${answer.v}`;
-  if (!answer.fp || typeof answer.fp !== "string") return "missing fingerprint";
-  if (!answer.u || !answer.p) return "missing ICE credentials";
+  const a = answer as Partial<Answer>;
+  if (a.v !== TICKET_VERSION) return `unsupported version ${String(a.v)}`;
+  if (!a.fp || typeof a.fp !== "string") return "missing fingerprint";
+  if (!a.u || !a.p) return "missing ICE credentials";
   return null;
 }
 
-async function readJSONLimited(request) {
+async function readJSONLimited<T>(request: Request): Promise<ParseResult<T>> {
   const lenHeader = request.headers.get("content-length");
   if (lenHeader && Number(lenHeader) > MAX_BODY_BYTES) {
     return { error: "payload too large", status: 413 };
@@ -84,28 +155,28 @@ async function readJSONLimited(request) {
     return { error: "payload too large", status: 413 };
   }
   try {
-    return { data: JSON.parse(raw) };
+    return { data: JSON.parse(raw) as T };
   } catch {
     return { error: "invalid json", status: 400 };
   }
 }
 
-function jsonResponse(data, status = 200) {
+function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: { "Content-Type": "application/json" },
   });
 }
 
-function textResponse(text, status = 200) {
+function textResponse(text: string, status = 200): Response {
   return new Response(text, {
     status,
     headers: { "Content-Type": "text/plain; charset=utf-8" },
   });
 }
 
-export class SignalHub extends DurableObject {
-  constructor(ctx, env) {
+export class SignalHub extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
@@ -129,35 +200,41 @@ export class SignalHub extends DurableObject {
     });
   }
 
-  async scheduleAlarm(atMs) {
+  private async scheduleAlarm(atMs: number): Promise<void> {
     const existing = await this.ctx.storage.getAlarm();
     if (existing === null || atMs < existing) {
       await this.ctx.storage.setAlarm(atMs);
     }
   }
 
-  async alarm() {
+  async alarm(): Promise<void> {
     const now = Date.now();
     this.ctx.storage.sql.exec("DELETE FROM sessions WHERE expires_at <= ?", now);
     this.ctx.storage.sql.exec("DELETE FROM presence WHERE expires_at <= ?", now);
     this.ctx.storage.sql.exec("DELETE FROM inbox WHERE expires_at <= ?", now);
 
-    const next = [];
-    const s = this.ctx.storage.sql.exec("SELECT expires_at FROM sessions WHERE id = 1").toArray();
+    const next: number[] = [];
+    const s = this.ctx.storage.sql
+      .exec<SessionRow>("SELECT expires_at FROM sessions WHERE id = 1")
+      .toArray();
     if (s.length) next.push(s[0].expires_at);
-    const p = this.ctx.storage.sql.exec("SELECT expires_at FROM presence WHERE id = 1").toArray();
+    const p = this.ctx.storage.sql
+      .exec<PresenceRow>("SELECT expires_at FROM presence WHERE id = 1")
+      .toArray();
     if (p.length) next.push(p[0].expires_at);
-    const i = this.ctx.storage.sql.exec("SELECT MIN(expires_at) AS min_exp FROM inbox").toArray();
+    const i = this.ctx.storage.sql
+      .exec<MinExpRow>("SELECT MIN(expires_at) AS min_exp FROM inbox")
+      .toArray();
     if (i.length && i[0].min_exp != null) next.push(i[0].min_exp);
     if (next.length > 0) {
       await this.ctx.storage.setAlarm(Math.min(...next));
     }
   }
 
-  async putOffer(offer) {
+  async putOffer(offer: Offer): Promise<MutationResult> {
     const now = Date.now();
     const rows = this.ctx.storage.sql
-      .exec("SELECT expires_at FROM sessions WHERE id = 1")
+      .exec<SessionRow>("SELECT expires_at FROM sessions WHERE id = 1")
       .toArray();
     if (rows.length > 0 && now < rows[0].expires_at) {
       return { status: 409, error: "session already exists" };
@@ -172,21 +249,21 @@ export class SignalHub extends DurableObject {
     return { status: 201 };
   }
 
-  async getOffer() {
+  async getOffer(): Promise<Offer | null> {
     const now = Date.now();
     const rows = this.ctx.storage.sql
-      .exec("SELECT offer_json, expires_at FROM sessions WHERE id = 1")
+      .exec<SessionRow>("SELECT offer_json, expires_at FROM sessions WHERE id = 1")
       .toArray();
     if (rows.length === 0 || now >= rows[0].expires_at || !rows[0].offer_json) {
       return null;
     }
-    return JSON.parse(rows[0].offer_json);
+    return JSON.parse(rows[0].offer_json) as Offer;
   }
 
-  async putAnswer(answer) {
+  async putAnswer(answer: Answer): Promise<MutationResult> {
     const now = Date.now();
     const rows = this.ctx.storage.sql
-      .exec("SELECT answer_json, expires_at FROM sessions WHERE id = 1")
+      .exec<SessionRow>("SELECT answer_json, expires_at FROM sessions WHERE id = 1")
       .toArray();
     if (rows.length === 0 || now >= rows[0].expires_at) {
       return { status: 404, error: "session not found" };
@@ -201,18 +278,18 @@ export class SignalHub extends DurableObject {
     return { status: 201 };
   }
 
-  async getAnswer() {
+  async getAnswer(): Promise<Answer | null> {
     const now = Date.now();
     const rows = this.ctx.storage.sql
-      .exec("SELECT answer_json, expires_at FROM sessions WHERE id = 1")
+      .exec<SessionRow>("SELECT answer_json, expires_at FROM sessions WHERE id = 1")
       .toArray();
     if (rows.length === 0 || now >= rows[0].expires_at || !rows[0].answer_json) {
       return null;
     }
-    return JSON.parse(rows[0].answer_json);
+    return JSON.parse(rows[0].answer_json) as Answer;
   }
 
-  async putPresence(entry) {
+  async putPresence(entry: PresenceEntry): Promise<void> {
     const expiresAt = Date.now() + PRESENCE_TTL_MS;
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO presence (id, entry_json, expires_at) VALUES (1, ?, ?)",
@@ -222,18 +299,18 @@ export class SignalHub extends DurableObject {
     await this.scheduleAlarm(expiresAt);
   }
 
-  async getPresence() {
+  async getPresence(): Promise<PresenceEntry | null> {
     const now = Date.now();
     const rows = this.ctx.storage.sql
-      .exec("SELECT entry_json, expires_at FROM presence WHERE id = 1")
+      .exec<PresenceRow>("SELECT entry_json, expires_at FROM presence WHERE id = 1")
       .toArray();
     if (rows.length === 0 || now >= rows[0].expires_at) {
       return null;
     }
-    return JSON.parse(rows[0].entry_json);
+    return JSON.parse(rows[0].entry_json) as PresenceEntry;
   }
 
-  async enqueueConnect(req) {
+  async enqueueConnect(req: ConnectRequest): Promise<void> {
     const expiresAt = Date.now() + CONNECT_TTL_MS;
     this.ctx.storage.sql.exec(
       "INSERT INTO inbox (req_json, expires_at) VALUES (?, ?)",
@@ -243,18 +320,18 @@ export class SignalHub extends DurableObject {
     await this.scheduleAlarm(expiresAt);
   }
 
-  async drainInbox() {
+  async drainInbox(): Promise<ConnectRequest[]> {
     const now = Date.now();
     const rows = this.ctx.storage.sql
-      .exec("SELECT req_json FROM inbox WHERE expires_at > ? ORDER BY id ASC", now)
+      .exec<InboxRow>("SELECT req_json FROM inbox WHERE expires_at > ? ORDER BY id ASC", now)
       .toArray();
     this.ctx.storage.sql.exec("DELETE FROM inbox");
-    return rows.map((r) => JSON.parse(r.req_json));
+    return rows.map((r) => JSON.parse(r.req_json) as ConnectRequest);
   }
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
 
@@ -274,8 +351,8 @@ export default {
 
       if (kind === "offer") {
         if (request.method === "POST") {
-          const parsed = await readJSONLimited(request);
-          if (parsed.error) return textResponse(`${parsed.error}\n`, parsed.status);
+          const parsed = await readJSONLimited<Offer>(request);
+          if (parsed.error !== undefined) return textResponse(`${parsed.error}\n`, parsed.status);
           const verr = validateOffer(parsed.data);
           if (verr) return textResponse(`${verr}\n`, 400);
           const res = await stub.putOffer(parsed.data);
@@ -292,8 +369,8 @@ export default {
 
       if (kind === "answer") {
         if (request.method === "POST") {
-          const parsed = await readJSONLimited(request);
-          if (parsed.error) return textResponse(`${parsed.error}\n`, parsed.status);
+          const parsed = await readJSONLimited<Answer>(request);
+          if (parsed.error !== undefined) return textResponse(`${parsed.error}\n`, parsed.status);
           const verr = validateAnswer(parsed.data);
           if (verr) return textResponse(`${verr}\n`, 400);
           const res = await stub.putAnswer(parsed.data);
@@ -313,7 +390,7 @@ export default {
 
     if (pathname === "/v1/presence") {
       if (request.method === "POST") {
-        const parsed = await readJSONLimited(request);
+        const parsed = await readJSONLimited<PresenceEntry>(request);
         if (parsed.error) return textResponse(`${parsed.error}\n`, parsed.status);
         const entry = parsed.data;
         if (!entry?.peer_id || !entry?.fingerprint || !entry?.public_key || !entry?.signature) {
@@ -337,7 +414,14 @@ export default {
         if (!idsParam) {
           return jsonResponse({ peers: [] }, 200);
         }
-        const ids = [...new Set(idsParam.split(",").map((s) => s.trim()).filter(Boolean))].slice(0, MAX_PRESENCE_IDS);
+        const ids = [
+          ...new Set(
+            idsParam
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
+          ),
+        ].slice(0, MAX_PRESENCE_IDS);
         const results = await Promise.all(
           ids.map((id) => env.SIGNAL_HUB.getByName(`peer:${id}`).getPresence()),
         );
@@ -354,7 +438,7 @@ export default {
       if (!targetID || targetID.includes("/")) {
         return textResponse("invalid target peer id\n", 400);
       }
-      const parsed = await readJSONLimited(request);
+      const parsed = await readJSONLimited<ConnectRequest>(request);
       if (parsed.error) return textResponse(`${parsed.error}\n`, parsed.status);
       const req = parsed.data;
       if (!req?.from_peer_id || !req?.offer) {
@@ -401,4 +485,4 @@ export default {
 
     return textResponse("not found\n", 404);
   },
-};
+} satisfies ExportedHandler<Env>;

@@ -1,9 +1,9 @@
-import { defineConfig } from "cf/config";
+import { bindings, defineConfig, exports } from "cf/config";
 
 export default defineConfig({
   worker: {
     name: "fto-signal",
-    entrypoint: "./src/index.mjs",
+    entrypoint: "./src/index.ts",
     compatibilityDate: "2026-12-27",
     observability: {
       enabled: true,
@@ -11,19 +11,15 @@ export default defineConfig({
         enabled: true,
       },
     },
-    routes: [
-      {
-        pattern: "signal.fto.pxr0.dev",
-        customDomain: true,
-      },
-    ],
+    domains: ["signal.fto.pxr0.dev"],
     env: {
-      SIGNAL_HUB: {
-        durableObject: {
-          className: "SignalHub",
-          storage: "sqlite",
-        },
-      },
+      SIGNAL_HUB: bindings.durableObject({
+        worker: "fto-signal",
+        exportName: "SignalHub",
+      }),
+    },
+    exports: {
+      SignalHub: exports.durableObject({ storage: "sqlite" }),
     },
   },
 });

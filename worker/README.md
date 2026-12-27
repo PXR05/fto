@@ -1,9 +1,9 @@
 # fto-signal (Cloudflare Worker)
 
-Lightweight signaling-only server for `fto`, deployed at `https://signal.fto.pxr0.dev`.
+Lightweight TypeScript signaling-only server for `fto`, deployed at `https://signal.fto.pxr0.dev`.
 
 - Uses SQLite-backed Durable Objects (`SignalHub`), sharded per session code (`session:<code>`) and per peer ID (`peer:<id>`).
-- Never relays file bytes — only small JSON session offers/answers, signed Ed25519 presence heartbeats, and connect-inbox messages with automatic alarm cleanup.
+- Never relays file bytes, only small JSON session offers/answers, signed presence heartbeats, and connect-inbox messages with automatic alarm cleanup.
 
 ## Endpoints
 
@@ -14,9 +14,11 @@ Lightweight signaling-only server for `fto`, deployed at `https://signal.fto.pxr
 - `POST /v1/connect/{peer_id}`
 - `GET /v1/inbox/{peer_id}`
 
-## Deploy
+## Local Development
 
 ```bash
 cd worker
-cf deploy
+npm install
+npm run typecheck
+npm run dev
 ```
