@@ -10,12 +10,12 @@ Direct peer-to-peer file transfer in Go. Sends files over QUIC and TLS 1.3 with 
 
 ## Screenshots
 
-| Main Menu | Send |
-| :---: | :---: |
+|             Main Menu              |                 Send                 |
+| :--------------------------------: | :----------------------------------: |
 | ![fto main menu](./media/main.png) | ![fto send screen](./media/send.png) |
 
-| Receive | Peers & Inbox |
-| :---: | :---: |
+|                  Receive                   |                  Peers & Inbox                   |
+| :----------------------------------------: | :----------------------------------------------: |
 | ![fto receive screen](./media/receive.png) | ![fto peers and inbox screen](./media/peers.png) |
 
 ## Install
@@ -59,16 +59,21 @@ Common flags: `--stun`, `--turn`, `--signal`, `--no-signal`, `--chunk-size`, `--
 
 ## Signaling
 
-By default, `fto` uses `https://signal.fto.pxr0.dev` (signaling only — no file bytes pass through it) to enable 1-step codes over the internet.
+By default, `fto` uses `https://signal.fto.pxr0.dev` (signaling only — no file bytes pass through it) to enable 1-step codes over the internet. It runs on Cloudflare Workers SQLite Durable Objects with Hibernatable WebSockets for instant answer and connect pushes (with automatic HTTP fallback).
 
 - Override with `--signal <url>` or `FTO_SIGNAL_URL=<url>`
 - Disable with `--no-signal` or `FTO_SIGNAL_URL=off` (LAN and manual tickets only)
+- One-off `fto send` waits ~2s before opening `/sessions/{code}/ws`, so LAN/UPnP transfers make zero signaling wait requests.
 - If the signaling server is unreachable, `fto` automatically falls back to LAN discovery and manual `fto:...` / `fta:...` tickets.
 - Self-host with `fto signal --addr :3000` or deploy the Cloudflare Worker in [`worker/`](./worker).
 
 ## Background Daemon & Auto-Discovery
 
-Run `fto` in the background to automatically discover other `fto` instances on your LAN or saved peer list:
+Run `fto` in the background to automatically discover other `fto` instances through a pluggable discovery layer (`LAN`, `Direct`, `Signal`):
+
+- Makes **0** signaling requests when `peers.json` is empty.
+- Holds 1 Hibernatable WebSocket (`/v1/ws/{peer_id}`) when at least one peer is saved — no periodic presence heartbeats or inbox polling.
+- Queries WAN presence strictly on demand when running `fto peers`, opening the TUI Peers screen, or running `fto send --to <peer>` (only for saved peers not already seen on LAN).
 
 ```bash
 fto daemon start                 # Start background daemon (or: fto daemon install for login autostart)

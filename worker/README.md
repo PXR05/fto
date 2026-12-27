@@ -3,6 +3,7 @@
 Lightweight TypeScript signaling-only server for `fto`, deployed at `https://signal.fto.pxr0.dev`.
 
 - Uses SQLite-backed Durable Objects (`SignalHub`), sharded per session code (`session:<code>`) and per peer ID (`peer:<id>`).
+- Uses Hibernatable WebSockets (`setWebSocketAutoResponse("ping", "pong")`) for instant session answer delivery, peer online presence, and connect-request pushes.
 - Never relays file bytes, only small JSON session offers/answers, signed presence heartbeats, and connect-inbox messages with automatic alarm cleanup.
 
 ## Endpoints
@@ -10,9 +11,11 @@ Lightweight TypeScript signaling-only server for `fto`, deployed at `https://sig
 - `GET /health`
 - `POST / GET /sessions/{code}/offer`
 - `POST / GET /sessions/{code}/answer`
+- `GET /sessions/{code}/ws` (WebSocket push for session answer)
 - `POST / GET /v1/presence`
 - `POST /v1/connect/{peer_id}`
 - `GET /v1/inbox/{peer_id}`
+- `GET /v1/ws/{peer_id}` (authenticated WebSocket for peer presence & instant connect pushes)
 
 ## Local Development
 
