@@ -327,17 +327,22 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Set up Android NDK
+      - name: Set up Android SDK & NDK
         run: |
-          NDK_VERSION="27.2.12479018"
-          NDK_DIR="${ANDROID_HOME}/ndk/${NDK_VERSION}"
-          if [ ! -d "$NDK_DIR" ]; then
-            SDKMANAGER="$(command -v sdkmanager || echo "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager")"
-            yes | "$SDKMANAGER" --install "ndk;${NDK_VERSION}"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(command -v sdkmanager || find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under ${SDK_ROOT}" >&2
+            exit 1
           fi
+          printf 'y\n%.0s' $(seq 1 30) | "$SDKMANAGER" --licenses >/dev/null || true
+          NDK_VERSION="27.2.12479018"
+          NDK_DIR="${SDK_ROOT}/ndk/${NDK_VERSION}"
+          if [ ! -d "$NDK_DIR" ]; then
+            "$SDKMANAGER" --install "ndk;${NDK_VERSION}"
+          fi
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
 
       - name: Build ftocore.aar (gomobile)
@@ -348,7 +353,7 @@ jobs:
           gomobile init
           mkdir -p android/app/libs
           VERSION="${{ needs.build.outputs.version }}"
-          LDFLAGS="-s -w -X fto/internal/cli.Version=${VERSION} -X fto/internal/config.BuildChannel=release"
+          LDFLAGS="-s -w -checklinkname=0 -X fto/internal/cli.Version=${VERSION} -X fto/internal/config.BuildChannel=release"
           gomobile bind \
             -target=android/arm64,android/arm,android/amd64 \
             -androidapi 26 \
