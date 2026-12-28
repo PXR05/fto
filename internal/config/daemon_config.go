@@ -28,7 +28,9 @@ type DaemonConfig struct {
 	Policy           string `json:"policy"`
 	Discoverable     bool   `json:"discoverable"`
 	EnableLAN        bool   `json:"enable_lan"`
-	EnableNATMap     bool   `json:"enable_nat_map"`
+	EnableNATMap        bool   `json:"enable_nat_map"`
+	EnableBirthdayPunch bool   `json:"enable_birthday_punch"`
+	BirthdaySockets     int    `json:"birthday_sockets,omitempty"`
 	SignalURL        string `json:"signal_url,omitempty"`
 }
 
@@ -69,7 +71,9 @@ func DefaultDaemonConfig() DaemonConfig {
 		Policy:           PolicyAsk,
 		Discoverable:     true,
 		EnableLAN:        true,
-		EnableNATMap:     true,
+		EnableNATMap:        true,
+		EnableBirthdayPunch: true,
+		BirthdaySockets:     DefaultBirthdaySockets,
 		SignalURL:        Default().SignalURL,
 	}
 }
@@ -87,6 +91,9 @@ func (c DaemonConfig) WithDefaults() DaemonConfig {
 	}
 	if strings.TrimSpace(c.OutputDir) == "" {
 		c.OutputDir = d.OutputDir
+	}
+	if c.BirthdaySockets <= 0 {
+		c.BirthdaySockets = d.BirthdaySockets
 	}
 	switch c.Policy {
 	case PolicyAsk, PolicyTrusted, PolicyManual:

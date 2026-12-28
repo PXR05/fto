@@ -3,9 +3,21 @@ package signaling
 import (
 	"net"
 	"strings"
+	"sync"
 )
 
 const maxDirectIPs = 8
+
+var (
+	directIPsProviderMu sync.RWMutex
+	directIPsProvider   func() []DirectIP
+)
+
+func SetDirectIPsProvider(fn func() []DirectIP) {
+	directIPsProviderMu.Lock()
+	directIPsProvider = fn
+	directIPsProviderMu.Unlock()
+}
 
 type DirectIPKind int
 
@@ -129,6 +141,12 @@ func rankDirectIPs(entries []DirectIP, limit int) []DirectIP {
 }
 
 func DirectIPs() []DirectIP {
+	directIPsProviderMu.RLock()
+	provider := directIPsProvider
+	directIPsProviderMu.RUnlock()
+	if provider != nil {
+		return rankDirectIPs(provider(), maxDirectIPs)
+	}
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil

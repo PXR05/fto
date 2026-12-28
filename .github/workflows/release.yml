@@ -63,7 +63,7 @@ jobs:
           go vet ./...
           go test ./...
 
-      - name: Build binaries
+      - name: Build CLI binaries
         if: steps.resolve.outputs.should_build == 'true'
         run: |
           mkdir -p dist
@@ -83,6 +83,31 @@ jobs:
             CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags "$LDFLAGS" -o "$OUT" .
           done
 
+      - name: Build desktop UI binaries (MyGo)
+        if: steps.resolve.outputs.should_build == 'true'
+        run: |
+          MYGO_VER="$(go list -m -f '{{.Version}}' github.com/egoist/mygo)"
+          go install "github.com/egoist/mygo/cmd/mygo@${MYGO_VER}"
+          VERSION="${{ steps.resolve.outputs.version }}"
+          mkdir -p dist macos-apps
+
+          (
+            cd desktop
+            mygo build \
+              -platform windows/amd64,windows/arm64,darwin/amd64,darwin/arm64,linux/amd64,linux/arm64 \
+              -version "$VERSION" \
+              -skip-dmg \
+              -skip-installer \
+              -o build
+          )
+
+          for arch in amd64 arm64; do
+            cp "desktop/build/windows-${arch}/FTO.exe" "dist/fto-ui-windows-${arch}.exe"
+            cp "desktop/build/linux-${arch}/fto-ui" "dist/fto-ui-linux-${arch}"
+            cp "desktop/build/darwin-${arch}/FTO.app/Contents/MacOS/FTO" "dist/fto-ui-darwin-${arch}"
+            tar -czf "macos-apps/FTO-darwin-${arch}.tar.gz" -C "desktop/build/darwin-${arch}" FTO.app
+          done
+
       - name: Package Linux AppImages
         if: steps.resolve.outputs.should_build == 'true'
         run: |
@@ -98,26 +123,30 @@ jobs:
             rm -rf "$APPDIR"
             mkdir -p "$APPDIR/usr/bin"
             cp "dist/fto-linux-${GOARCH}" "$APPDIR/usr/bin/fto"
-            chmod +x "$APPDIR/usr/bin/fto"
-            cp docs/favicon.svg "$APPDIR/fto.svg"
+            cp "dist/fto-ui-linux-${GOARCH}" "$APPDIR/usr/bin/fto-ui"
+            chmod +x "$APPDIR/usr/bin/fto" "$APPDIR/usr/bin/fto-ui"
+            cp desktop/assets/icon.png "$APPDIR/fto-ui.png"
 
-            cat > "$APPDIR/AppRun" <<'EOF'
+            cat > "$APPDIR/AppRun" <<'APPRUN'
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "$0")")"
+          if [ "$#" -eq 0 ]; then
+            exec "$HERE/usr/bin/fto-ui"
+          fi
           exec "$HERE/usr/bin/fto" "$@"
-          EOF
+          APPRUN
             chmod +x "$APPDIR/AppRun"
 
-            cat > "$APPDIR/fto.desktop" <<'EOF'
+            cat > "$APPDIR/fto-ui.desktop" <<'DESKTOP'
           [Desktop Entry]
           Type=Application
-          Name=fto
+          Name=FTO
           Comment=Direct peer-to-peer file transfer
-          Exec=fto
-          Icon=fto
-          Terminal=true
+          Exec=fto-ui
+          Icon=fto-ui
+          Terminal=false
           Categories=Network;FileTransfer;
-          EOF
+          DESKTOP
 
             ARCH="$AI_ARCH" ./appimagetool --appimage-extract-and-run $RUNTIME_FLAG "$APPDIR" "dist/fto-linux-${GOARCH}.AppImage"
           }
@@ -131,18 +160,33 @@ jobs:
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.1
           VERSION="${{ steps.resolve.outputs.version }}"
 
+          cat > fto-ui.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=FTO
+          Comment=Direct peer-to-peer file transfer
+          Exec=fto-ui
+          Icon=fto-ui
+          Terminal=false
+          Categories=Network;FileTransfer;
+          DESKTOP
+
           for arch in amd64 arm64; do
             BINARY="dist/fto-linux-${arch}"
+            UI_BINARY="dist/fto-ui-linux-${arch}"
             CFG="nfpm-${arch}.yaml"
             sed \
               -e "s|\${ARCH}|${arch}|g" \
               -e "s|\${VERSION}|${VERSION}|g" \
               -e "s|\${BINARY}|${BINARY}|g" \
+              -e "s|\${UI_BINARY}|${UI_BINARY}|g" \
+              -e "s|\${DESKTOP_FILE}|fto-ui.desktop|g" \
               packaging/linux/nfpm.yaml > "$CFG"
             nfpm package -f "$CFG" -p deb -t "dist/fto-linux-${arch}.deb"
             nfpm package -f "$CFG" -p rpm -t "dist/fto-linux-${arch}.rpm"
             rm -f "$CFG"
           done
+          rm -f fto-ui.desktop
 
       - name: Upload base artifacts
         if: steps.resolve.outputs.should_build == 'true'
@@ -150,6 +194,14 @@ jobs:
         with:
           name: dist-base
           path: dist/*
+          if-no-files-found: error
+
+      - name: Upload macOS app bundles
+        if: steps.resolve.outputs.should_build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-apps
+          path: macos-apps/FTO-darwin-*.tar.gz
           if-no-files-found: error
 
   package-windows:
@@ -188,11 +240,13 @@ jobs:
 
           foreach ($arch in @("amd64", "arm64")) {
             $binary = Join-Path $distDir "fto-windows-$arch.exe"
+            $uiBinary = Join-Path $distDir "fto-ui-windows-$arch.exe"
             $outBase = "fto-windows-$arch-setup"
             & $iscc `
               "/DAppVersion=$version" `
               "/DArch=$arch" `
               "/DBinaryPath=$binary" `
+              "/DUiBinaryPath=$uiBinary" `
               "/DOutputDir=$distDir" `
               "/DOutputBaseFilename=$outBase" `
               "packaging\windows\fto.iss"
@@ -222,15 +276,28 @@ jobs:
           name: dist-base
           path: dist
 
+      - name: Download macOS app bundles
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-apps
+          path: macos-apps
+
       - name: Build macOS pkg installers
         run: |
           VERSION="${{ needs.build.outputs.version }}"
           for arch in amd64 arm64; do
+            STAGE="macos-stage-${arch}"
+            rm -rf "$STAGE"
+            mkdir -p "$STAGE"
+            tar -xzf "macos-apps/FTO-darwin-${arch}.tar.gz" -C "$STAGE"
+            codesign --force --deep --sign - "$STAGE/FTO.app"
             bash packaging/macos/build-pkg.sh \
               "$VERSION" \
               "$arch" \
               "dist/fto-darwin-${arch}" \
+              "$STAGE/FTO.app" \
               "dist/fto-darwin-${arch}.pkg"
+            rm -rf "$STAGE"
           done
 
       - name: Upload macOS installers

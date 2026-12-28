@@ -5,7 +5,7 @@ version: "${VERSION}"
 section: "net"
 priority: "optional"
 maintainer: "PXR05 <https://github.com/PXR05/fto>"
-description: "Direct peer-to-peer file transfer over QUIC with NAT traversal"
+description: "Direct peer-to-peer file transfer over QUIC with NAT traversal (CLI + desktop GUI)"
 homepage: "https://fto.pxr0.dev"
 license: "MIT"
 contents:
@@ -13,6 +13,18 @@ contents:
     dst: "/usr/bin/fto"
     file_info:
       mode: 0755
+  - src: "${UI_BINARY}"
+    dst: "/usr/bin/fto-ui"
+    file_info:
+      mode: 0755
+  - src: "${DESKTOP_FILE}"
+    dst: "/usr/share/applications/fto-ui.desktop"
+    file_info:
+      mode: 0644
+  - src: "desktop/assets/icon.png"
+    dst: "/usr/share/icons/hicolor/512x512/apps/fto-ui.png"
+    file_info:
+      mode: 0644
   - src: "docs/favicon.svg"
     dst: "/usr/share/icons/hicolor/scalable/apps/fto.svg"
     file_info:

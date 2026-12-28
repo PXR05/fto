@@ -1,0 +1,13 @@
+{
+  "name": "FTO",
+  "slug": "fto-ui",
+  "identifier": "dev.pxr0.fto",
+  "version": "2.2.0",
+  "publisher": "PXR05",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "urlSchemes": ["fto"],
+  "out": "build",
+  "ios": { "minimumSystemVersion": "17.0" },
+  "android": { "minSdk": 26 }
+}

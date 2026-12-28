@@ -20,22 +20,29 @@ Direct peer-to-peer file transfer in Go. Sends files over QUIC and TLS 1.3 with 
 
 ## Install
 
-Download an installer or standalone binary from [Releases](https://github.com/PXR05/fto/releases) (`amd64` / `arm64`):
+Download an installer or standalone binary from [Releases](https://github.com/PXR05/fto/releases) (`amd64` / `arm64`). All platform installers bundle both **`fto`** (CLI/TUI) and **`fto-ui`** (native desktop GUI):
 
-- **Windows:** `fto-windows-<arch>-setup.exe` (adds `fto` to `PATH`)
-- **macOS:** `fto-darwin-<arch>.pkg` (installs to `/usr/local/bin` and adds `/etc/paths.d/fto`)
-- **Linux:** `fto-linux-<arch>.deb`, `fto-linux-<arch>.rpm` (installs to `/usr/bin/fto`), or `fto-linux-<arch>.AppImage`
-- **Standalone binaries:** `fto-<os>-<arch>` (`.exe` on Windows)
+- **Windows:** `fto-windows-<arch>-setup.exe` (installs `fto.exe` + `fto-ui.exe`, adds to `PATH`, creates Start Menu shortcut)
+- **macOS:** `fto-darwin-<arch>.pkg` (installs `fto` + `fto-ui` to `/usr/local/bin`, `FTO.app` to `/Applications`, and `/etc/paths.d/fto`)
+- **Linux:** `fto-linux-<arch>.deb`, `fto-linux-<arch>.rpm` (installs `/usr/bin/fto`, `/usr/bin/fto-ui`, and desktop entry), or `fto-linux-<arch>.AppImage`
+- **Standalone binaries (separate):** `fto-<os>-<arch>` (CLI/TUI) and `fto-ui-<os>-<arch>` (Desktop GUI) (`.exe` on Windows)
 
 Or build from source:
 
 ```bash
+# CLI / TUI
 go build -o fto .
+
+# Desktop GUI
+cd desktop && mygo build
+
+# Or plain Go build (Windows example)
+go build -ldflags="-H windowsgui -s -w" -o fto-ui.exe ./desktop
 ```
 
 ## Update
 
-Update the binary in place from the latest GitHub release:
+Update the CLI binary in place from the latest GitHub release:
 
 ```bash
 fto update
@@ -47,7 +54,8 @@ In the TUI menu, press `u` when an update is available.
 ## Usage
 
 ```bash
-fto                              # Launch TUI (Send / Receive)
+fto                              # Launch interactive TUI (Send / Receive / Peers)
+fto ui                           # Launch native desktop GUI (fto-ui)
 fto send report.pdf              # Send a file
 fto send --compress ./folder     # Send a gzipped folder bundle
 fto receive ABCD-2345            # Receive via code (internet or LAN)

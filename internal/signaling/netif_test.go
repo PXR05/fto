@@ -77,3 +77,21 @@ func TestRankDirectIPsAndTicketRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected decoded direct addrs: %+v", dec.Direct)
 	}
 }
+
+func TestSetDirectIPsProvider(t *testing.T) {
+	defer SetDirectIPsProvider(nil)
+	SetDirectIPsProvider(func() []DirectIP {
+		return []DirectIP{
+			{IP: net.ParseIP("100.64.0.9"), Kind: DirectIPOverlayV4, Interface: "tun0"},
+			{IP: net.ParseIP("192.168.1.50"), Kind: DirectIPLAN, Interface: "wlan0"},
+			{IP: net.ParseIP("fd7a:115c:a1e0::1"), Kind: DirectIPOverlayV6, Interface: "tun0"},
+		}
+	})
+	got := DirectIPs()
+	if len(got) != 3 {
+		t.Fatalf("expected 3 IPs, got %d", len(got))
+	}
+	if got[0].Kind != DirectIPLAN || got[1].Kind != DirectIPOverlayV4 || got[2].Kind != DirectIPOverlayV6 {
+		t.Fatalf("unexpected ranking order: %+v", got)
+	}
+}

@@ -7,6 +7,9 @@
 #ifndef BinaryPath
   #define BinaryPath "..\..\dist\fto-windows-amd64.exe"
 #endif
+#ifndef UiBinaryPath
+  #define UiBinaryPath "..\..\dist\fto-ui-windows-amd64.exe"
+#endif
 #ifndef OutputDir
   #define OutputDir "..\..\dist"
 #endif
@@ -16,7 +19,7 @@
 
 [Setup]
 AppId={{7B4E5C2A-8F1D-4E9B-A3C6-2D8F1A4B9E01}
-AppName=fto
+AppName=FTO
 AppVersion={#AppVersion}
 AppPublisher=PXR05
 AppPublisherURL=https://fto.pxr0.dev
@@ -31,7 +34,7 @@ WizardStyle=modern
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseFilename}
 SetupIconFile=fto.ico
-UninstallDisplayIcon={app}\fto.exe
+UninstallDisplayIcon={app}\fto-ui.exe
 #if Arch == "arm64"
 ArchitecturesAllowed=arm64
 ArchitecturesInstallIn64BitMode=arm64
@@ -44,11 +47,17 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "addtopath"; Description: "Add fto to PATH"; Flags: checkedonce
+Name: "addtopath"; Description: "Add fto and fto-ui to PATH"; Flags: checkedonce
+Name: "desktopicon"; Description: "Create a desktop shortcut for FTO"; Flags: unchecked
 Name: "autostart"; Description: "Start fto background service at login"; Flags: unchecked
 
 [Files]
 Source: "{#BinaryPath}"; DestDir: "{app}"; DestName: "fto.exe"; Flags: ignoreversion
+Source: "{#UiBinaryPath}"; DestDir: "{app}"; DestName: "fto-ui.exe"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\FTO"; Filename: "{app}\fto-ui.exe"
+Name: "{autodesktop}\FTO"; Filename: "{app}\fto-ui.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\fto.exe"; Parameters: "daemon install"; Flags: runhidden nowait; Tasks: autostart

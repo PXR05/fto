@@ -5,7 +5,7 @@
   <meta charset="utf-8" />
   <meta name="color-scheme" content="dark" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>fto - P2P file transfer</title>
+  <title>FTO - P2P file transfer</title>
   <meta name="description"
     content="Direct P2P file transfer in Go over QUIC with auto-discovery, fingerprint pinning, NAT-PMP/UPnP mapping, ICE hole punching, and Hibernatable WebSocket signaling." />
   <meta name="theme-color" content="#090a0c" />
@@ -46,8 +46,8 @@
       <div class="hero-copy">
         <h1 id="hero-title">Send files straight<br />through NAT.</h1>
         <p class="hero-lead">
-          Single Go binary for direct P2P file transfer over QUIC. Auto-discovers LAN and saved peers, punches
-          through NAT, and never relays your files.
+          Native desktop app and CLI in Go for direct P2P file transfer over QUIC. Auto-discovers LAN and saved peers,
+          punches through NAT, and never relays your files.
         </p>
 
         <div class="hero-actions">
@@ -273,14 +273,59 @@
 
     <section class="preview-section shell" id="preview" aria-labelledby="preview-title">
       <div class="preview-head">
-        <h2 id="preview-title">Interface</h2>
-        <p class="preview-sub">Run <code>fto</code> to open the terminal UI.</p>
+        <div class="preview-head-copy">
+          <h2 id="preview-title">Interface</h2>
+          <p class="preview-sub" id="preview-sub">Launch FTO from your app menu, or run <code>fto ui</code>.</p>
+        </div>
+        <div class="seg-group preview-tabs" role="group" aria-label="Interface platform">
+          <button type="button" class="seg-btn" data-interface-tab="desktop" aria-pressed="true">Desktop</button>
+          <button type="button" class="seg-btn" data-interface-tab="cli" aria-pressed="false">CLI</button>
+          <button type="button" class="seg-btn" data-interface-tab="mobile" aria-pressed="false">Mobile</button>
+        </div>
       </div>
 
-      <div class="preview-grid">
+      <div class="preview-grid" data-interface-panel="desktop">
         <figure class="preview-card">
           <div class="preview-frame">
-            <img src="./media/main.png" alt="fto main menu showing Send, Receive, Peers, and daemon online status"
+            <img src="./media/desktop-send.webp"
+              alt="FTO desktop Send screen with queued files, nearby peers, and live transfer activity" width="1920"
+              height="1280" loading="eager" />
+          </div>
+          <figcaption class="preview-caption">Send &amp; activity</figcaption>
+        </figure>
+
+        <figure class="preview-card">
+          <div class="preview-frame">
+            <img src="./media/desktop-code.webp"
+              alt="FTO desktop transfer code screen showing compact offline QR code and short code" width="1920"
+              height="1280" loading="lazy" />
+          </div>
+          <figcaption class="preview-caption">Transfer code</figcaption>
+        </figure>
+
+        <figure class="preview-card">
+          <div class="preview-frame">
+            <img src="./media/desktop-receive.webp"
+              alt="FTO desktop Receive screen with code input, incoming file offer, and completed transfer" width="1920"
+              height="1280" loading="lazy" />
+          </div>
+          <figcaption class="preview-caption">Receive &amp; inbox</figcaption>
+        </figure>
+
+        <figure class="preview-card">
+          <div class="preview-frame">
+            <img src="./media/desktop-peers.webp"
+              alt="FTO desktop Peers screen with Add peer dialog and compact offline pairing QR code" width="1920"
+              height="1280" loading="lazy" />
+          </div>
+          <figcaption class="preview-caption">Peers &amp; pairing</figcaption>
+        </figure>
+      </div>
+
+      <div class="preview-grid" data-interface-panel="cli" hidden>
+        <figure class="preview-card">
+          <div class="preview-frame">
+            <img src="./media/main.png" alt="fto terminal main menu showing Send, Receive, Peers, and daemon status"
               width="1440" height="880" loading="lazy" />
           </div>
           <figcaption class="preview-caption">Main menu</figcaption>
@@ -289,15 +334,15 @@
         <figure class="preview-card">
           <div class="preview-frame">
             <img src="./media/send.png"
-              alt="fto send screen showing short code, UPnP status, signaling URL, and offer ticket" width="1440"
-              height="880" loading="lazy" />
+              alt="fto terminal send screen showing short code, UPnP status, signaling URL, and offer ticket"
+              width="1440" height="880" loading="lazy" />
           </div>
           <figcaption class="preview-caption">Send</figcaption>
         </figure>
 
         <figure class="preview-card">
           <div class="preview-frame">
-            <img src="./media/receive.png" alt="fto receive screen with code input and active signaling indicator"
+            <img src="./media/receive.png" alt="fto terminal receive screen with code input and signaling indicator"
               width="1440" height="880" loading="lazy" />
           </div>
           <figcaption class="preview-caption">Receive</figcaption>
@@ -306,11 +351,20 @@
         <figure class="preview-card">
           <div class="preview-frame">
             <img src="./media/peers.png"
-              alt="fto peers and inbox screen showing nearby LAN peers, trusted peers, and incoming transfer"
+              alt="fto terminal peers and inbox screen showing nearby LAN peers, trusted peers, and incoming transfer"
               width="1440" height="880" loading="lazy" />
           </div>
           <figcaption class="preview-caption">Peers &amp; inbox</figcaption>
         </figure>
+      </div>
+
+      <div class="preview-placeholder" data-interface-panel="mobile" hidden>
+        <div class="preview-placeholder-inner">
+          <span class="preview-pill">Coming soon</span>
+          <h3>Android app</h3>
+          <p>Android client is planned, with QR pairing and direct transfers over LAN or cellular. No iOS build for now
+            since I don't have the hardware for it.</p>
+        </div>
       </div>
     </section>
 
@@ -322,15 +376,19 @@
 
       <dl class="ledger">
         <div class="ledger-row">
-          <dt>Daemon &amp; discovery</dt>
-          <dd>Auto-discovers LAN and saved peers. Zero signal traffic when idle; uses one hibernatable WebSocket for
-            saved peers and on-demand WAN lookups.</dd>
+          <dt>Desktop &amp; CLI</dt>
+          <dd>Native desktop GUI (<code>fto-ui</code>) and terminal UI/CLI (<code>fto</code>) share the same
+            background daemon. Platform installers bundle both; standalone binaries stay separate.</dd>
         </div>
         <div class="ledger-row">
-          <dt>NAT &amp; signaling</dt>
-          <dd>Tries LAN and UPnP/NAT-PMP first, then ICE/STUN hole punching with instant WebSocket signaling via
-            <code>signal.fto.pxr0.dev</code>.
-          </dd>
+          <dt>Daemon &amp; discovery</dt>
+          <dd>Auto-discovers LAN and saved peers. Zero signal traffic when idle; holds one hibernatable WebSocket for
+            saved peers and queries WAN presence on demand.</dd>
+        </div>
+        <div class="ledger-row">
+          <dt>NAT &amp; offline QR</dt>
+          <dd>Tries LAN and UPnP/NAT-PMP first, then ICE/STUN hole punching with UDP port-spraying fallback and
+            WebSocket signaling via <code>signal.fto.pxr0.dev</code>. Compact binary QR codes work fully offline.</dd>
         </div>
         <div class="ledger-row">
           <dt>Pinned TLS 1.3</dt>
@@ -341,28 +399,33 @@
           <dd>Streams to <code>.fto.part</code> with live SHA-256 checks, byte-offset resume, and safe tar/gzip folder
             bundling.</dd>
         </div>
-        <div class="ledger-row">
-          <dt>Self-updating</dt>
-          <dd>Run <code>fto update</code> or press <code>u</code> in the TUI to verify checksums and update in
-            place.</dd>
-        </div>
       </dl>
     </section>
 
     <section class="guide-section shell" id="guide" aria-labelledby="guide-title">
       <div class="guide-head">
         <h2 id="guide-title">Quick guide</h2>
-        <p class="guide-sub">Use the interactive TUI with <code>fto</code>, or run commands directly.</p>
+        <p class="guide-sub">Launch the desktop app with <code>fto ui</code>, open the TUI with <code>fto</code>, or
+          run commands directly.</p>
       </div>
 
       <div class="guide-steps">
+        <div class="guide-step">
+          <span class="step-label">Launch desktop UI or TUI</span>
+          <div class="code-line">
+            <code id="cmd-ui">fto ui</code>
+            <button type="button" class="copy-btn" data-copy-target="cmd-ui">Copy</button>
+          </div>
+          <p class="step-note">Opens the native desktop app. Run <code>fto</code> alone for the terminal UI.</p>
+        </div>
+
         <div class="guide-step">
           <span class="step-label">Send a file or folder</span>
           <div class="code-line">
             <code id="cmd-snd">fto send ./folder</code>
             <button type="button" class="copy-btn" data-copy-target="cmd-snd">Copy</button>
           </div>
-          <p class="step-note">Prints a short code and ticket. Add <code>--compress</code> for gzip.</p>
+          <p class="step-note">Prints a short code and offline ticket. Add <code>--compress</code> for gzip.</p>
         </div>
 
         <div class="guide-step">
@@ -383,15 +446,6 @@
           <p class="step-note">Trust with <code>fto peer trust &lt;name&gt;</code>, then <code>fto send --to
               &lt;name&gt; file</code>.</p>
         </div>
-
-        <div class="guide-step">
-          <span class="step-label">Update in place</span>
-          <div class="code-line">
-            <code id="cmd-upd">fto update</code>
-            <button type="button" class="copy-btn" data-copy-target="cmd-upd">Copy</button>
-          </div>
-          <p class="step-note">Verifies checksums and replaces the binary in place.</p>
-        </div>
       </div>
     </section>
   </main>
@@ -411,6 +465,37 @@
         License</a>
     </nav>
   </footer>
+  <dialog class="lightbox" id="preview-lightbox" aria-label="Screenshot preview">
+    <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Close preview">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M18 6 6 18M6 6l12 12" />
+      </svg>
+    </button>
+
+    <div class="lightbox-shell">
+      <div class="lightbox-stage">
+        <button type="button" class="lightbox-nav lightbox-prev" id="lightbox-prev" aria-label="Previous screenshot">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m15 18-6-6 6-6" />
+          </svg>
+        </button>
+        <img class="lightbox-img" id="lightbox-img" src="" alt="" />
+        <button type="button" class="lightbox-nav lightbox-next" id="lightbox-next" aria-label="Next screenshot">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m9 18 6-6-6-6" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="lightbox-foot">
+        <span class="lightbox-caption" id="lightbox-caption"></span>
+        <div class="lightbox-strip" id="lightbox-strip" role="list" aria-label="Screenshots"></div>
+      </div>
+    </div>
+  </dialog>
 </body>
 
 </html>

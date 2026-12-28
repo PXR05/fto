@@ -75,9 +75,9 @@ func (h *PendingHost) Wait(ctx context.Context) (Session, string, error) {
 	waitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	if h.signaler != nil {
+	if sig := h.signaler; sig != nil {
 		go func() {
-			ans, err := h.signaler.WaitAnswer(waitCtx, h.Code)
+			ans, err := sig.WaitAnswer(waitCtx, h.Code)
 			if err == nil && ans != nil {
 				select {
 				case h.answerCh <- ans:
@@ -93,14 +93,14 @@ func (h *PendingHost) Wait(ctx context.Context) (Session, string, error) {
 	}
 	resCh := make(chan outcome, 2)
 
-	if h.listener != nil {
+	if ln := h.listener; ln != nil {
 		go func() {
 			winnerCh := make(chan *quic.Conn, 1)
 			acceptErrCh := make(chan error, 1)
 
 			go func() {
 				for {
-					conn, err := h.listener.Accept(waitCtx)
+					conn, err := ln.Accept(waitCtx)
 					if err != nil {
 						select {
 						case acceptErrCh <- err:
@@ -234,7 +234,11 @@ func (h *PendingHost) acceptOverICE(ctx context.Context, ans *signaling.Answer) 
 }
 
 func (h *PendingHost) acceptOverBirthday(ctx context.Context, peerFP []byte, peerSRFLX *net.UDPAddr) (Session, error) {
-	udpConn, _, err := birthdayPunch(ctx, true, h.Offer.Token, peerSRFLX, defaultBirthdayOpts(h.cfg.BirthdayTimeout))
+	opts := defaultBirthdayOpts(h.cfg.BirthdayTimeout)
+	if h.cfg.BirthdaySockets > 0 {
+		opts.hostSockets = h.cfg.BirthdaySockets
+	}
+	udpConn, _, err := birthdayPunch(ctx, true, h.Offer.Token, peerSRFLX, opts)
 	if err != nil {
 		return nil, fmt.Errorf("birthday accept: %w", err)
 	}
@@ -556,7 +560,11 @@ func (p *PeerConnector) JoinSession(ctx context.Context, codeOrOffer string, onA
 	if err != nil {
 		_ = agent.Close()
 		if canPunch && ctx.Err() == nil {
-			udpConn, remoteAddr, perr := birthdayPunch(ctx, false, offer.Token, hostSRFLX, defaultBirthdayOpts(p.cfg.BirthdayTimeout))
+			opts := defaultBirthdayOpts(p.cfg.BirthdayTimeout)
+			if p.cfg.BirthdaySockets > 0 && p.cfg.BirthdaySockets < opts.receiverSockets {
+				opts.receiverSockets = p.cfg.BirthdaySockets
+			}
+			udpConn, remoteAddr, perr := birthdayPunch(ctx, false, offer.Token, hostSRFLX, opts)
 			if perr != nil {
 				return nil, "", fmt.Errorf("ice dial (%v) and birthday punch failed: %w", err, perr)
 			}

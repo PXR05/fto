@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ "$#" -ne 4 ]; then
-  echo "usage: $0 <version> <arch> <binary-path> <output-pkg>" >&2
+if [ "$#" -ne 5 ]; then
+  echo "usage: $0 <version> <arch> <cli-binary-path> <ui-app-path> <output-pkg>" >&2
   exit 1
 fi
 
 VERSION="$1"
 ARCH="$2"
-BINARY_PATH="$3"
-OUTPUT_PKG="$4"
+CLI_BINARY="$3"
+UI_APP="$4"
+OUTPUT_PKG="$5"
 
-if [ ! -f "$BINARY_PATH" ]; then
-  echo "binary not found: $BINARY_PATH" >&2
+if [ ! -f "$CLI_BINARY" ]; then
+  echo "CLI binary not found: $CLI_BINARY" >&2
+  exit 1
+fi
+if [ ! -d "$UI_APP" ]; then
+  echo "UI app bundle not found: $UI_APP" >&2
   exit 1
 fi
 
@@ -22,9 +27,12 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 ROOT_DIR="$WORK_DIR/root"
 COMP_PKG="$WORK_DIR/fto-${ARCH}-component.pkg"
 
-mkdir -p "$ROOT_DIR/usr/local/bin" "$ROOT_DIR/etc/paths.d"
-cp "$BINARY_PATH" "$ROOT_DIR/usr/local/bin/fto"
+mkdir -p "$ROOT_DIR/usr/local/bin" "$ROOT_DIR/etc/paths.d" "$ROOT_DIR/Applications"
+cp "$CLI_BINARY" "$ROOT_DIR/usr/local/bin/fto"
 chmod 755 "$ROOT_DIR/usr/local/bin/fto"
+
+cp -R "$UI_APP" "$ROOT_DIR/Applications/FTO.app"
+ln -s "/Applications/FTO.app/Contents/MacOS/FTO" "$ROOT_DIR/usr/local/bin/fto-ui"
 
 printf '/usr/local/bin\n' > "$ROOT_DIR/etc/paths.d/fto"
 chmod 644 "$ROOT_DIR/etc/paths.d/fto"

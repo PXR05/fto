@@ -92,3 +92,33 @@ func TestPairTicketRoundTrip(t *testing.T) {
 		t.Fatal("expected error for wrong prefix")
 	}
 }
+
+
+func TestPairTicketBinaryRoundTrip(t *testing.T) {
+	in := PairTicket{
+		Version:     PairVersion,
+		Name:        "lenovo-win",
+		Fingerprint: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		PublicKey:   "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+		Addrs:       []string{"192.168.1.42:52481", "100.114.57.103:52481"},
+		SignalURL:   "https://signal.fto.pxr0.dev",
+	}
+	textEnc, err := EncodePairTicket(in)
+	if err != nil {
+		t.Fatalf("EncodePairTicket: %v", err)
+	}
+	binEnc, err := EncodePairTicketBinary(in)
+	if err != nil {
+		t.Fatalf("EncodePairTicketBinary: %v", err)
+	}
+	if len(binEnc) >= len(textEnc)/2 {
+		t.Fatalf("expected binary ticket (%d B) to be < half of text (%d B)", len(binEnc), len(textEnc))
+	}
+	out, err := DecodePairTicketBinary(binEnc)
+	if err != nil {
+		t.Fatalf("DecodePairTicketBinary: %v", err)
+	}
+	if out.Name != in.Name || out.Fingerprint != in.Fingerprint || out.PublicKey != in.PublicKey || out.SignalURL != in.SignalURL || len(out.Addrs) != len(in.Addrs) || out.Addrs[0] != in.Addrs[0] {
+		t.Fatalf("binary round-trip mismatch: got %+v want %+v", out, in)
+	}
+}

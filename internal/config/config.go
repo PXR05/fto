@@ -18,6 +18,7 @@ const (
 	DefaultDirectDialTimeout = 2500 * time.Millisecond
 	DefaultICETimeout        = 6 * time.Second
 	DefaultBirthdayTimeout   = 5 * time.Second
+	DefaultBirthdaySockets   = 256
 	DefaultIdleTimeout       = 30 * time.Second
 )
 
@@ -36,6 +37,7 @@ type Config struct {
 	LANDiscoveryPort    int
 	EnableNATMap        bool
 	EnableBirthdayPunch bool
+	BirthdaySockets     int
 	NATMapTimeout       time.Duration
 	GatherTimeout       time.Duration
 	DirectDialTimeout   time.Duration
@@ -69,6 +71,7 @@ func Default() Config {
 		LANDiscoveryPort:    DefaultLANDiscoveryPort,
 		EnableNATMap:        true,
 		EnableBirthdayPunch: true,
+		BirthdaySockets:     DefaultBirthdaySockets,
 		NATMapTimeout:       DefaultNATMapTimeout,
 		GatherTimeout:       DefaultGatherTimeout,
 		DirectDialTimeout:   DefaultDirectDialTimeout,
@@ -126,6 +129,9 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.BirthdayTimeout == 0 {
 		c.BirthdayTimeout = d.BirthdayTimeout
+	}
+	if c.BirthdaySockets <= 0 {
+		c.BirthdaySockets = d.BirthdaySockets
 	}
 	if c.IdleTimeout == 0 {
 		c.IdleTimeout = d.IdleTimeout

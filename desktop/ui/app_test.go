@@ -1,0 +1,519 @@
+package desktopui
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"fto/internal/app"
+	"fto/internal/config"
+	"fto/internal/transfer"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type fakeBackend struct {
+	mu             sync.Mutex
+	status         app.StatusSnapshot
+	peers          []app.PeerView
+	inbox          []app.InboxItem
+	cfg            config.DaemonConfig
+	events         chan app.Event
+	savedCfg       *config.DaemonConfig
+	respondedID    string
+	respondedAllow bool
+	hostedPaths    []string
+	sentReq        *app.SendRequest
+}
+
+func newFakeBackend() *fakeBackend {
+	return &fakeBackend{
+		status: app.StatusSnapshot{
+			Running:    true,
+			DeviceName: "workstation",
+			PeerID:     "peer-local-1",
+			ShortID:    "peer-loc",
+		},
+		peers: []app.PeerView{
+			{
+				ID:          "peer-2",
+				Name:        "pixel-9",
+				Fingerprint: "abcdef1234567890abcdef1234567890",
+				Source:      "lan",
+				Trusted:     true,
+				Online:      true,
+			},
+		},
+		cfg: config.DaemonConfig{
+			DeviceName:          "workstation",
+			OutputDir:           "/tmp/fto-downloads",
+			Policy:              config.PolicyAsk,
+			SignalURL:           "https://signal.example.com",
+			Discoverable:        true,
+			EnableLAN:           true,
+			EnableNATMap:        true,
+			EnableBirthdayPunch: true,
+		},
+		events: make(chan app.Event, 16),
+	}
+}
+
+func (f *fakeBackend) Mode() string { return "local" }
+
+func (f *fakeBackend) Status(_ context.Context) (app.StatusSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status, nil
+}
+
+func (f *fakeBackend) Peers(_ context.Context) ([]app.PeerView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]app.PeerView, len(f.peers))
+	copy(out, f.peers)
+	return out, nil
+}
+
+func (f *fakeBackend) RefreshPeers(ctx context.Context) ([]app.PeerView, error) {
+	return f.Peers(ctx)
+}
+
+func (f *fakeBackend) TrustPeer(_ context.Context, _ app.TrustRequest) error { return nil }
+func (f *fakeBackend) RemovePeer(_ context.Context, _ string) error          { return nil }
+func (f *fakeBackend) SetAutoAccept(_ context.Context, _ string, _ bool) error {
+	return nil
+}
+
+func (f *fakeBackend) PairTicket(_ context.Context) (string, error) {
+	return "ftp:eyJ2IjoxLCJuIjoiZGV2aWNlIn0", nil
+}
+
+func (f *fakeBackend) Inbox(_ context.Context) ([]app.InboxItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]app.InboxItem, len(f.inbox))
+	copy(out, f.inbox)
+	return out, nil
+}
+
+func (f *fakeBackend) RespondInbox(_ context.Context, id string, accept bool, _ string) error {
+	f.mu.Lock()
+	f.respondedID = id
+	f.respondedAllow = accept
+	f.inbox = nil
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBackend) SendToPeer(_ context.Context, req app.SendRequest) (*app.SendResult, error) {
+	f.mu.Lock()
+	cp := req
+	f.sentReq = &cp
+	f.mu.Unlock()
+	return &app.SendResult{
+		TransferID: "tx-1",
+		PeerName:   req.To,
+		PathType:   "Direct LAN",
+		BytesSent:  4096,
+		SHA256:     "0123456789abcdef0123456789abcdef",
+	}, nil
+}
+
+func (f *fakeBackend) HostOneOff(_ context.Context, paths []string, _ bool) (*OneOffHandle, error) {
+	f.mu.Lock()
+	f.hostedPaths = append([]string(nil), paths...)
+	f.mu.Unlock()
+	done := make(chan struct{})
+	return &OneOffHandle{
+		TransferID: "oneoff-1",
+		Code:       "ABCD-2345",
+		Ticket:     "fto:testticket123",
+		WaitFn: func(ctx context.Context) (*transfer.Result, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-done:
+				return nil, context.Canceled
+			}
+		},
+		CloseFn: func() error {
+			select {
+			case <-done:
+			default:
+				close(done)
+			}
+			return nil
+		},
+	}, nil
+}
+
+func (f *fakeBackend) JoinOneOff(_ context.Context, _ string, _ func(app.TransferProgressEvent)) (*app.ReceiveResult, error) {
+	return &app.ReceiveResult{
+		TransferID:       "rx-1",
+		Name:             "photo.png",
+		BytesTransferred: 2048,
+		SHA256:           "fedcba9876543210fedcba9876543210",
+		SavedPath:        "/tmp/fto-downloads/photo.png",
+		PathType:         "Direct LAN",
+	}, nil
+}
+
+func (f *fakeBackend) CancelTransfer(_ context.Context, _ string) error { return nil }
+
+func (f *fakeBackend) Subscribe(_ context.Context) (<-chan app.Event, func(), error) {
+	return f.events, func() {}, nil
+}
+
+func (f *fakeBackend) LoadConfig() (config.DaemonConfig, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cfg, nil
+}
+
+func (f *fakeBackend) SaveConfig(cfg config.DaemonConfig) error {
+	f.mu.Lock()
+	cp := cfg
+	f.savedCfg = &cp
+	f.cfg = cfg
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBackend) Close() error { return nil }
+
+func TestDesktopNavigationAndViews(t *testing.T) {
+	fb := newFakeBackend()
+	a := NewApp(fb)
+	tt := ui.NewTester(a.View, 980, 680)
+	defer tt.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.Start(ctx)
+	tt.Frame()
+
+	if _, ok := tt.Find("FTO"); !ok {
+		t.Fatalf("expected FTO brand mark in rail, got %v", tt.Texts())
+	}
+	if !tt.HasText("Drop files here") {
+		t.Fatalf("expected Send view by default, got %v", tt.Texts())
+	}
+
+	if err := tt.Click("Receive"); err != nil {
+		t.Fatalf("click Receive: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Paste") {
+		t.Fatalf("expected Receive view, got %v", tt.Texts())
+	}
+
+	if err := tt.Click("Peers"); err != nil {
+		t.Fatalf("click Peers: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("pixel-9") {
+		t.Fatalf("expected peer pixel-9 in Peers view, got %v", tt.Texts())
+	}
+
+	if err := tt.Click("Settings"); err != nil {
+		t.Fatalf("click Settings: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Save") {
+		t.Fatalf("expected Settings view, got %v", tt.Texts())
+	}
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("click Save Settings: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		fb.mu.Lock()
+		saved := fb.savedCfg != nil
+		fb.mu.Unlock()
+		if saved {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+		tt.Frame()
+	}
+	fb.mu.Lock()
+	if fb.savedCfg == nil || fb.savedCfg.DeviceName != "workstation" {
+		fb.mu.Unlock()
+		t.Fatalf("expected SaveConfig to persist workstation")
+	}
+	fb.mu.Unlock()
+}
+
+func TestDesktopFileDropAndOneOff(t *testing.T) {
+	fb := newFakeBackend()
+	a := NewApp(fb)
+	tt := ui.NewTester(a.View, 980, 680)
+	defer tt.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.Start(ctx)
+	tt.Frame()
+
+	rect, ok := tt.Find("Drop files here")
+	if !ok {
+		t.Fatalf("drop zone not found")
+	}
+	center := ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2}
+	if !tt.DropFiles(center, "/tmp/demo-report.pdf") {
+		t.Fatalf("expected drop zone to accept file drop")
+	}
+	tt.Frame()
+	if !tt.HasText("demo-report.pdf") {
+		t.Fatalf("expected dropped file in queue, got %v", tt.Texts())
+	}
+
+	if err := tt.Click("Create transfer code"); err != nil {
+		t.Fatalf("click Generate Code: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("ABCD-2345") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !tt.HasText("ABCD-2345") {
+		t.Fatalf("expected one-off code ABCD-2345, got %v", tt.Texts())
+	}
+	a.cancelOneOffHost()
+}
+
+func TestDesktopInboxBannerAccept(t *testing.T) {
+	fb := newFakeBackend()
+	a := NewApp(fb)
+	tt := ui.NewTester(a.View, 980, 680)
+	defer tt.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.Start(ctx)
+	tt.Frame()
+
+	fb.events <- app.Event{
+		Type: app.EventInboxUpdated,
+		Data: app.InboxUpdatedEvent{
+			Items: []app.InboxItem{
+				{
+					ID:        "in-1",
+					PeerName:  "pixel-9",
+					Name:      "archive.tar.zst",
+					TotalSize: 1024 * 1024,
+				},
+			},
+		},
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("archive.tar.zst from pixel-9") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !tt.HasText("archive.tar.zst from pixel-9") {
+		t.Fatalf("expected inbox banner, got %v", tt.Texts())
+	}
+
+	if err := tt.Click("Accept"); err != nil {
+		t.Fatalf("click Accept: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		fb.mu.Lock()
+		got := fb.respondedID
+		allow := fb.respondedAllow
+		fb.mu.Unlock()
+		if got == "in-1" && allow {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+		tt.Frame()
+	}
+	t.Fatalf("expected RespondInbox(in-1, true)")
+}
+
+func TestDesktopPeersInlineQRAndNoUntrackedReads(t *testing.T) {
+	fb := newFakeBackend()
+	a := NewApp(fb)
+	tt := ui.NewTester(a.View, 980, 680)
+	defer tt.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.Start(ctx)
+	tt.Frame()
+
+	if err := tt.Click("Peers"); err != nil {
+		t.Fatalf("click Peers: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("This device") {
+		t.Fatalf("expected This device pair code to live inside Add peer dialog, not main Peers view, got %v", tt.Texts())
+	}
+	if err := tt.Click("Add peer"); err != nil {
+		t.Fatalf("click Add peer: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("This device") || !tt.HasText("Copy pair ticket") {
+		t.Fatalf("expected This device pair code inside Add peer dialog, got %v", tt.Texts())
+	}
+	if tt.HasText("Pair QR") {
+		t.Fatalf("did not expect redundant Pair QR button, got %v", tt.Texts())
+	}
+
+	if untracked := tt.Untracked(); len(untracked) > 0 {
+		t.Fatalf("unexpected untracked signal reads: %v", untracked)
+	}
+}
+
+func TestDesktopReceiveClearActivityNoStrayCard(t *testing.T) {
+	fb := newFakeBackend()
+	a := NewApp(fb)
+	tt := ui.NewTester(a.View, 980, 680)
+	defer tt.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.Start(ctx)
+	tt.Frame()
+
+	if err := tt.Click("Receive"); err != nil {
+		t.Fatalf("click Receive: %v", err)
+	}
+	tt.Frame()
+
+	a.receiveInput.Set("ABCD-2345")
+	a.startReceive()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("photo.png") && tt.HasText("Activity") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !tt.HasText("photo.png") {
+		t.Fatalf("expected completed receive in Activity, got %v", tt.Texts())
+	}
+
+	if err := tt.Click("Clear"); err != nil {
+		t.Fatalf("click Clear: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("Activity") || tt.HasText("Direct LAN") || len(a.transfers.Peek()) != 0 {
+		t.Fatalf("expected no stray card after Clear, got %v", tt.Texts())
+	}
+}
+
+func TestDesktopCancelOneOffNoErrorNotice(t *testing.T) {
+	fb := newFakeBackend()
+	a := NewApp(fb)
+	tt := ui.NewTester(a.View, 960, 640)
+	defer tt.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.Start(ctx)
+	tt.Frame()
+
+	a.addPaths([]string{"/tmp/architecture-notes.pdf"})
+	tt.Frame()
+	if err := tt.Click("Create transfer code"); err != nil {
+		t.Fatalf("click Create transfer code: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("ABCD-2345") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !tt.HasText("ABCD-2345") {
+		t.Fatalf("expected transfer code, got %v", tt.Texts())
+	}
+
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	tt.Frame()
+
+	if msg := a.noticeMsg.Peek(); msg != "" {
+		t.Fatalf("expected no error notice after canceling transfer code, got %q", msg)
+	}
+}
+
+func TestDesktopIncomingToastAndReceiveTabOnly(t *testing.T) {
+	fb := newFakeBackend()
+	a := NewApp(fb)
+	tt := ui.NewTester(a.View, 960, 640)
+	defer tt.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.Start(ctx)
+	tt.Frame()
+
+	fb.events <- app.Event{
+		Type: app.EventInboxUpdated,
+		Data: app.InboxUpdatedEvent{
+			Items: []app.InboxItem{
+				{
+					ID:        "in-2",
+					PeerName:  "pixel-9",
+					Name:      "studio-backup.zip",
+					TotalSize: 48 * 1024 * 1024,
+				},
+			},
+		},
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("studio-backup.zip from pixel-9") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !tt.HasText("studio-backup.zip from pixel-9") || !tt.HasText("View") {
+		t.Fatalf("expected floating incoming toast on Send tab, got %v", tt.Texts())
+	}
+	if tt.HasText("Incoming") {
+		t.Fatalf("did not expect Incoming tile on Send tab, got %v", tt.Texts())
+	}
+
+	if err := tt.Click("Peers"); err != nil {
+		t.Fatalf("click Peers: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("Incoming") {
+		t.Fatalf("did not expect Incoming tile on Peers tab, got %v", tt.Texts())
+	}
+	if !tt.HasText("View") {
+		t.Fatalf("expected floating incoming toast on Peers tab, got %v", tt.Texts())
+	}
+
+	if err := tt.Click("View"); err != nil {
+		t.Fatalf("click View: %v", err)
+	}
+	tt.Frame()
+	if a.tab.Peek() != "receive" {
+		t.Fatalf("expected View button to switch to receive tab, got %q", a.tab.Peek())
+	}
+	if !tt.HasText("Incoming") {
+		t.Fatalf("expected Incoming tile on Receive tab, got %v", tt.Texts())
+	}
+}

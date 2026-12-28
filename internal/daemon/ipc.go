@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -33,7 +34,8 @@ type StatusResponse struct {
 	DeviceName  string    `json:"device_name"`
 	ListenAddr  string    `json:"listen_addr"`
 	LANEnabled  bool      `json:"lan_enabled"`
-	SignalURL   string    `json:"signal_url,omitempty"`
+	SignalURL         string    `json:"signal_url,omitempty"`
+	SignalWSConnected bool      `json:"signal_ws_connected"`
 	OnlinePeers int       `json:"online_peers"`
 	InboxCount  int       `json:"inbox_count"`
 	StartedAt   time.Time `json:"started_at"`
@@ -66,6 +68,7 @@ type SendRequest struct {
 }
 
 type SendResponse struct {
+	TransferID string `json:"transfer_id,omitempty"`
 	PeerName   string `json:"peer_name"`
 	PathType   string `json:"path_type"`
 	BytesSent  int64  `json:"bytes_sent"`
@@ -292,4 +295,70 @@ func (c *Client) RespondInbox(ctx context.Context, id string, accept bool, destD
 
 func (c *Client) Stop(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodPost, "/stop", nil, nil)
+}
+
+func (c *Client) CancelTransfer(ctx context.Context, transferID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/transfers/"+transferID+"/cancel", nil, nil)
+}
+
+func (c *Client) SubscribeEvents(ctx context.Context) (<-chan Event, error) {
+	info, err := c.loadInfo()
+	if err != nil {
+		return nil, err
+	}
+	var baseURL string
+	tr := &http.Transport{}
+	if info.Unix != "" {
+		baseURL = "http://daemon"
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", info.Unix)
+		}
+	} else if info.Addr != "" {
+		baseURL = "http://" + info.Addr
+	} else {
+		return nil, errors.New("daemon ipc endpoint missing")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/events", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+info.Token)
+	req.Header.Set("Accept", "text/event-stream")
+
+	hc := &http.Client{Transport: tr}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("%s", strings.TrimSpace(string(msg)))
+	}
+
+	out := make(chan Event, 32)
+	go func() {
+		defer resp.Body.Close()
+		defer close(out)
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			var ev Event
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
+				continue
+			}
+			select {
+			case out <- ev:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
 }

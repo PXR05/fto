@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -56,8 +57,13 @@ type Daemon struct {
 	ipcLn   net.Listener
 	ipcInfo IPCInfo
 
+	events *EventBus
+
 	mu               sync.Mutex
 	inbox            map[string]*pendingInbox
+	activeTransfers  map[string]context.CancelFunc
+	transferSeq      atomic.Uint64
+	signalConnected  atomic.Bool
 	peerStoreChanged chan struct{}
 	startedAt        time.Time
 	stopOnce         sync.Once
@@ -87,7 +93,9 @@ func New(configDir string, cfg config.DaemonConfig) (*Daemon, error) {
 		identity:         id,
 		store:            store,
 		mapper:           mapper,
+		events:           NewEventBus(),
 		inbox:            make(map[string]*pendingInbox),
+		activeTransfers:  make(map[string]context.CancelFunc),
 		peerStoreChanged: make(chan struct{}, 1),
 		stopCh:           make(chan struct{}),
 	}, nil
@@ -144,6 +152,7 @@ func (d *Daemon) Start(parentCtx context.Context) error {
 				if _, ok := d.store.GetByFingerprint(info.Fingerprint); ok {
 					_ = d.store.UpdateLastSeen(info.Fingerprint, info.Addrs, info.LastSeen)
 				}
+				d.publishPeersUpdated()
 			},
 		})
 		if err := d.lan.Start(ctx); err != nil {
@@ -167,6 +176,7 @@ func (d *Daemon) Start(parentCtx context.Context) error {
 				if _, ok := d.store.GetByFingerprint(info.Fingerprint); ok {
 					_ = d.store.UpdateLastSeen(info.Fingerprint, info.Addrs, info.LastSeen)
 				}
+				d.publishPeersUpdated()
 			},
 		})
 		_ = sigProv.Start(ctx)
@@ -190,6 +200,7 @@ func (d *Daemon) Start(parentCtx context.Context) error {
 		go d.signalPeerLoop(ctx)
 	}
 
+	d.publishStatus()
 	return nil
 }
 
@@ -209,12 +220,254 @@ func (d *Daemon) Identity() *crypto.Identity {
 	return d.identity
 }
 
+func (d *Daemon) Config() config.DaemonConfig {
+	return d.cfg
+}
+
+func (d *Daemon) Mapper() nat.PortMapper {
+	return d.mapper
+}
+
+func (d *Daemon) Subscribe() (<-chan Event, func()) {
+	return d.events.Subscribe()
+}
+
+func (d *Daemon) PublishEvent(ev Event) {
+	d.events.Publish(ev)
+}
+
+func (d *Daemon) NextTransferID(prefix string) string {
+	n := d.transferSeq.Add(1)
+	return fmt.Sprintf("%s-%d-%d", prefix, time.Now().UnixMilli(), n)
+}
+
+func (d *Daemon) RegisterTransfer(id string, cancel context.CancelFunc) {
+	d.mu.Lock()
+	d.activeTransfers[id] = cancel
+	d.mu.Unlock()
+}
+
+func (d *Daemon) UnregisterTransfer(id string) {
+	d.mu.Lock()
+	delete(d.activeTransfers, id)
+	d.mu.Unlock()
+}
+
+func (d *Daemon) CancelTransfer(id string) error {
+	d.mu.Lock()
+	cancel, ok := d.activeTransfers[id]
+	d.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("transfer %q not found", id)
+	}
+	cancel()
+	return nil
+}
+
+func (d *Daemon) Status() StatusResponse {
+	online := 0
+	for _, p := range d.mergedPeers() {
+		if p.Online {
+			online++
+		}
+	}
+	d.mu.Lock()
+	inboxCount := len(d.inbox)
+	d.mu.Unlock()
+	return StatusResponse{
+		Running:           true,
+		PeerID:            d.identity.PeerID(),
+		ShortID:           d.identity.ShortID(),
+		DeviceName:        d.cfg.DeviceName,
+		ListenAddr:        d.ListenAddr(),
+		LANEnabled:        d.cfg.EnableLAN && d.lan != nil,
+		SignalURL:         d.cfg.SignalURL,
+		SignalWSConnected: d.signalConnected.Load(),
+		OnlinePeers:       online,
+		InboxCount:        inboxCount,
+		StartedAt:         d.startedAt,
+	}
+}
+
+func (d *Daemon) Peers() []PeerView {
+	return d.mergedPeers()
+}
+
+func (d *Daemon) RefreshPeers(ctx context.Context) []PeerView {
+	d.refreshWANPeers(ctx, nil)
+	list := d.mergedPeers()
+	d.events.Publish(Event{
+		Type: EventPeersUpdated,
+		Data: PeersUpdatedEvent{Peers: list},
+	})
+	return list
+}
+
+func (d *Daemon) TrustPeer(req TrustRequest) (peers.Peer, error) {
+	var p peers.Peer
+	if req.Ticket != "" {
+		t, err := peers.DecodePairTicket(req.Ticket)
+		if err != nil {
+			return peers.Peer{}, err
+		}
+		name := req.Name
+		if name == "" {
+			name = t.Name
+		}
+		p = peers.Peer{
+			ID:          t.Fingerprint,
+			Name:        name,
+			Fingerprint: t.Fingerprint,
+			PublicKey:   t.PublicKey,
+			LastAddrs:   t.Addrs,
+			Trusted:     true,
+			AutoAccept:  req.AutoAccept,
+			AddedAt:     time.Now().UTC(),
+		}
+	} else if req.IDOrName != "" {
+		var found *PeerView
+		for _, pv := range d.mergedPeers() {
+			if pv.ID == req.IDOrName || strings.EqualFold(pv.Name, req.IDOrName) ||
+				strings.HasPrefix(pv.ID, strings.ReplaceAll(req.IDOrName, "-", "")) {
+				cp := pv
+				found = &cp
+				break
+			}
+		}
+		if found == nil {
+			return peers.Peer{}, errors.New("peer not found")
+		}
+		name := req.Name
+		if name == "" {
+			name = found.Name
+		}
+		p = peers.Peer{
+			ID:          found.ID,
+			Name:        name,
+			Fingerprint: found.Fingerprint,
+			PublicKey:   found.PublicKey,
+			LastAddrs:   found.Addrs,
+			Trusted:     true,
+			AutoAccept:  req.AutoAccept,
+			AddedAt:     time.Now().UTC(),
+		}
+	} else {
+		return peers.Peer{}, errors.New("provide id_or_name or ticket")
+	}
+	if err := d.store.Upsert(p); err != nil {
+		return peers.Peer{}, err
+	}
+	d.notifyPeerStoreChanged()
+	d.publishPeersUpdated()
+	return p, nil
+}
+
+func (d *Daemon) RemovePeer(idOrName string) error {
+	if err := d.store.Remove(idOrName); err != nil {
+		return err
+	}
+	d.notifyPeerStoreChanged()
+	d.publishPeersUpdated()
+	return nil
+}
+
+func (d *Daemon) SetAutoAccept(idOrName string, enabled bool) error {
+	p, ok := d.store.Get(idOrName)
+	if !ok {
+		return fmt.Errorf("peer %q not found", idOrName)
+	}
+	p.AutoAccept = enabled
+	if err := d.store.Upsert(p); err != nil {
+		return err
+	}
+	d.publishPeersUpdated()
+	return nil
+}
+
+func (d *Daemon) PairTicket() (string, error) {
+	return peers.EncodePairTicket(peers.PairTicket{
+		Version:     peers.PairVersion,
+		Name:        d.cfg.DeviceName,
+		Fingerprint: d.identity.FingerprintBase64(),
+		PublicKey:   d.identity.PublicKeyBase64(),
+		Addrs:       d.listenAddrs(),
+		SignalURL:   d.cfg.SignalURL,
+	})
+}
+
+func (d *Daemon) Inbox() []InboxItem {
+	d.mu.Lock()
+	items := make([]InboxItem, 0, len(d.inbox))
+	for _, p := range d.inbox {
+		items = append(items, p.item)
+	}
+	d.mu.Unlock()
+	return items
+}
+
+func (d *Daemon) RespondInbox(id string, accept bool, destDir string) error {
+	d.mu.Lock()
+	p, ok := d.inbox[id]
+	d.mu.Unlock()
+	if !ok {
+		return errors.New("inbox item not found")
+	}
+	select {
+	case p.decisionCh <- inboxDecision{accept: accept, destDir: destDir}:
+	default:
+	}
+	return nil
+}
+
+func (d *Daemon) publishInboxUpdated() {
+	d.events.Publish(Event{
+		Type: EventInboxUpdated,
+		Data: InboxUpdatedEvent{Items: d.Inbox()},
+	})
+}
+
+func (d *Daemon) publishPeersUpdated() {
+	d.events.Publish(Event{
+		Type: EventPeersUpdated,
+		Data: PeersUpdatedEvent{Peers: d.mergedPeers()},
+	})
+}
+
+func (d *Daemon) publishStatus() {
+	d.events.Publish(Event{
+		Type: EventDaemonStatus,
+		Data: d.Status(),
+	})
+}
+
+func (d *Daemon) startProgressForwarder(transferID, direction, peerName string) (transfer.Reporter, func()) {
+	ch := make(chan transfer.Progress, 32)
+	rep := transfer.NewChannelReporter(ch)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for p := range ch {
+			d.events.Publish(ProgressToEvent(transferID, direction, peerName, p))
+		}
+	}()
+	stop := func() {
+		close(ch)
+		<-done
+	}
+	return rep, stop
+}
+
 func (d *Daemon) Close() error {
 	d.stopOnce.Do(func() {
 		close(d.stopCh)
 		if d.cancel != nil {
 			d.cancel()
 		}
+		d.mu.Lock()
+		for _, cancel := range d.activeTransfers {
+			cancel()
+		}
+		d.mu.Unlock()
 		if d.ipcLn != nil {
 			_ = d.ipcLn.Close()
 			removeIPCFiles(d.configDir, d.ipcInfo)
@@ -244,6 +497,7 @@ func (d *Daemon) Close() error {
 		}
 	})
 	d.wg.Wait()
+	d.events.Close()
 	return nil
 }
 
@@ -258,8 +512,8 @@ func (d *Daemon) listenAddrs() []string {
 		out = append(out, d.natLease.ExternalAddr())
 	}
 	d.mu.Unlock()
-	for _, ip := range signaling.LocalIPs() {
-		out = append(out, net.JoinHostPort(ip.String(), strconv.Itoa(port)))
+	for _, entry := range signaling.DirectIPs() {
+		out = append(out, net.JoinHostPort(entry.IP.String(), strconv.Itoa(port)))
 	}
 	return out
 }
@@ -308,10 +562,34 @@ func (d *Daemon) handleIncomingConn(ctx context.Context, conn *quic.Conn) {
 	d.receiveFromPeer(ctx, peer, sess, "")
 }
 
-func (d *Daemon) receiveFromPeer(ctx context.Context, peer peers.Peer, sess transport.Session, expectedToken string) {
+func (d *Daemon) transferConfig(compress bool) config.Config {
 	tcfg := config.Default()
 	tcfg.SignalURL = d.cfg.SignalURL
 	tcfg.OutputDir = d.cfg.OutputDir
+	tcfg.EnableLAN = d.cfg.EnableLAN
+	tcfg.LANDiscoveryPort = d.cfg.LANDiscoveryPort
+	tcfg.EnableNATMap = d.cfg.EnableNATMap
+	tcfg.EnableBirthdayPunch = d.cfg.EnableBirthdayPunch
+	if d.cfg.BirthdaySockets > 0 {
+		tcfg.BirthdaySockets = d.cfg.BirthdaySockets
+	}
+	tcfg.Compress = compress
+	return tcfg
+}
+
+func (d *Daemon) receiveFromPeer(ctx context.Context, peer peers.Peer, sess transport.Session, expectedToken string) {
+	tcfg := d.transferConfig(false)
+	transferID := d.NextTransferID("rx")
+	txCtx, txCancel := context.WithCancel(ctx)
+	d.RegisterTransfer(transferID, txCancel)
+	defer func() {
+		d.UnregisterTransfer(transferID)
+		txCancel()
+	}()
+
+	rep, stopRep := d.startProgressForwarder(transferID, "receive", peer.Name)
+	defer stopRep()
+
 	approve := func(actx context.Context, m protocol.Manifest, _ string, _ transport.PathType, _ int64) (string, bool, error) {
 		if peer.AutoAccept || d.cfg.Policy == config.PolicyTrusted {
 			return filepath.Join(d.cfg.OutputDir, sanitizeDirName(peer.Name)), true, nil
@@ -333,11 +611,13 @@ func (d *Daemon) receiveFromPeer(ctx context.Context, peer peers.Peer, sess tran
 		d.mu.Lock()
 		d.inbox[reqID] = p
 		d.mu.Unlock()
+		d.publishInboxUpdated()
 
 		defer func() {
 			d.mu.Lock()
 			delete(d.inbox, reqID)
 			d.mu.Unlock()
+			d.publishInboxUpdated()
 		}()
 
 		select {
@@ -354,7 +634,7 @@ func (d *Daemon) receiveFromPeer(ctx context.Context, peer peers.Peer, sess tran
 		}
 	}
 
-	_, _ = transfer.NewReceiver(tcfg, approve, nil).Receive(ctx, sess, expectedToken)
+	_, _ = transfer.NewReceiver(tcfg, approve, rep).Receive(txCtx, sess, expectedToken)
 }
 
 func (d *Daemon) notifyPeerStoreChanged() {
@@ -377,6 +657,7 @@ func (d *Daemon) signalPeerLoop(ctx context.Context) {
 			return
 		}
 		if len(d.store.List()) == 0 {
+			d.signalConnected.Store(false)
 			select {
 			case <-ctx.Done():
 				return
@@ -406,9 +687,13 @@ func (d *Daemon) signalPeerLoop(ctx context.Context) {
 		}()
 
 		started := time.Now()
+		d.signalConnected.Store(true)
+		d.publishStatus()
 		err := sig.WatchPeer(wsCtx, d.identity, d.cfg.DeviceName, d.listenAddrs(), func(req signaling.ConnectRequest) {
 			d.handleConnectRequest(ctx, req)
 		})
+		d.signalConnected.Store(false)
+		d.publishStatus()
 		wsCancel()
 		<-watchDone
 
@@ -511,9 +796,7 @@ func (d *Daemon) handleConnectRequest(ctx context.Context, req signaling.Connect
 			}
 			codeOrOffer = encoded
 		}
-		tcfg := config.Default()
-		tcfg.SignalURL = d.cfg.SignalURL
-		tcfg.OutputDir = d.cfg.OutputDir
+		tcfg := d.transferConfig(false)
 		conn := transport.NewPeerConnector(tcfg, d.mapper)
 		sess, tok, err := conn.JoinSession(ctx, codeOrOffer, nil)
 		if err != nil {
@@ -621,15 +904,7 @@ func (d *Daemon) mergedPeers() []PeerView {
 	return out
 }
 
-func (d *Daemon) SendToPeer(ctx context.Context, req SendRequest) (*SendResponse, error) {
-	if len(req.Paths) == 0 {
-		return nil, errors.New("no files specified")
-	}
-	peer, ok := d.store.Get(req.To)
-	if !ok {
-		return nil, fmt.Errorf("peer %q not found in saved peers (trust or add it first)", req.To)
-	}
-
+func (d *Daemon) connectPeer(ctx context.Context, peer peers.Peer, compress bool) (transport.Session, string, func(), error) {
 	onLAN := false
 	if d.lan != nil {
 		for _, lp := range d.lan.Peers() {
@@ -656,64 +931,130 @@ func (d *Daemon) SendToPeer(ctx context.Context, req SendRequest) (*SendResponse
 
 	peerFP, err := crypto.DecodeFingerprint(peer.Fingerprint)
 	if err != nil {
-		return nil, fmt.Errorf("invalid peer fingerprint: %w", err)
+		return nil, "", nil, fmt.Errorf("invalid peer fingerprint: %w", err)
 	}
 	cliTLS, err := d.identity.ClientTLSConfig(peerFP)
 	if err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
-
-	var sess transport.Session
-	var token string
 
 	if len(addrs) > 0 {
 		dialCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		sess, err = d.dialDirectRace(dialCtx, addrs, cliTLS)
+		sess, derr := d.dialDirectRace(dialCtx, addrs, cliTLS)
 		cancel()
-		if err != nil {
-			sess = nil
+		if derr == nil && sess != nil {
+			return sess, "", func() { _ = sess.Close() }, nil
 		}
 	}
 
-	if sess == nil && d.cfg.SignalURL != "" {
-		tcfg := config.Default()
-		tcfg.SignalURL = d.cfg.SignalURL
-		tcfg.Compress = req.Compress
+	if d.cfg.SignalURL != "" {
+		tcfg := d.transferConfig(compress)
 		conn := transport.NewPeerConnector(tcfg, d.mapper)
 		host, herr := conn.HostSession(ctx)
 		if herr != nil {
-			return nil, fmt.Errorf("prepare ICE session: %w", herr)
+			return nil, "", nil, fmt.Errorf("prepare ICE session: %w", herr)
 		}
-		defer host.Close()
 
 		sig := signaling.NewHTTPSignaler(d.cfg.SignalURL)
-		defer sig.Close()
-		if serr := sig.SendConnectRequest(ctx, peer.ID, signaling.ConnectRequest{
+		serr := sig.SendConnectRequest(ctx, peer.ID, signaling.ConnectRequest{
 			FromPeerID: d.identity.PeerID(),
 			Code:       host.Code,
 			Offer:      host.Offer,
-		}); serr != nil {
-			return nil, fmt.Errorf("signal connect request: %w", serr)
+		})
+		_ = sig.Close()
+		if serr != nil {
+			_ = host.Close()
+			return nil, "", nil, fmt.Errorf("signal connect request: %w", serr)
 		}
-		sess, token, err = host.Wait(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("wait for peer connection: %w", err)
+		sess, token, werr := host.Wait(ctx)
+		if werr != nil {
+			_ = host.Close()
+			return nil, "", nil, fmt.Errorf("wait for peer connection: %w", werr)
 		}
+		cleanup := func() {
+			_ = sess.Close()
+			_ = host.Close()
+		}
+		return sess, token, cleanup, nil
 	}
 
-	if sess == nil {
-		return nil, fmt.Errorf("could not reach peer %q directly and no signaling server is configured", peer.Name)
-	}
-	defer sess.Close()
+	return nil, "", nil, fmt.Errorf("could not reach peer %q directly and no signaling server is configured", peer.Name)
+}
 
-	tcfg := config.Default()
-	tcfg.SignalURL = d.cfg.SignalURL
-	tcfg.Compress = req.Compress
-	res, err := transfer.NewSender(tcfg, nil).Send(ctx, sess, token, req.Paths)
+func (d *Daemon) SendToPeer(ctx context.Context, req SendRequest) (*SendResponse, error) {
+	if len(req.Paths) == 0 {
+		return nil, errors.New("no files specified")
+	}
+	peer, ok := d.store.Get(req.To)
+	if !ok {
+		return nil, fmt.Errorf("peer %q not found in saved peers (trust or add it first)", req.To)
+	}
+
+	transferID := d.NextTransferID("tx")
+	txCtx, txCancel := context.WithCancel(ctx)
+	d.RegisterTransfer(transferID, txCancel)
+	defer func() {
+		d.UnregisterTransfer(transferID)
+		txCancel()
+	}()
+
+	rep, stopRep := d.startProgressForwarder(transferID, "send", peer.Name)
+	defer stopRep()
+
+	sess, token, cleanup, err := d.connectPeer(txCtx, peer, req.Compress)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	tcfg := d.transferConfig(req.Compress)
+	res, err := transfer.NewSender(tcfg, rep).Send(txCtx, sess, token, req.Paths)
 	if err != nil {
 		return nil, err
 	}
 	return &SendResponse{
+		TransferID: transferID,
+		PeerName:   peer.Name,
+		PathType:   res.PathType.String(),
+		BytesSent:  res.BytesTransferred,
+		SHA256:     res.SHA256,
+		DurationMs: res.Duration.Milliseconds(),
+	}, nil
+}
+
+func (d *Daemon) SendSourcesToPeer(ctx context.Context, to string, sources []transfer.FileSource, compress bool) (*SendResponse, error) {
+	if len(sources) == 0 {
+		return nil, errors.New("no sources specified")
+	}
+	peer, ok := d.store.Get(to)
+	if !ok {
+		return nil, fmt.Errorf("peer %q not found in saved peers (trust or add it first)", to)
+	}
+
+	transferID := d.NextTransferID("tx")
+	txCtx, txCancel := context.WithCancel(ctx)
+	d.RegisterTransfer(transferID, txCancel)
+	defer func() {
+		d.UnregisterTransfer(transferID)
+		txCancel()
+	}()
+
+	rep, stopRep := d.startProgressForwarder(transferID, "send", peer.Name)
+	defer stopRep()
+
+	sess, token, cleanup, err := d.connectPeer(txCtx, peer, compress)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	tcfg := d.transferConfig(compress)
+	res, err := transfer.NewSender(tcfg, rep).SendSources(txCtx, sess, token, sources)
+	if err != nil {
+		return nil, err
+	}
+	return &SendResponse{
+		TransferID: transferID,
 		PeerName:   peer.Name,
 		PathType:   res.PathType.String(),
 		BytesSent:  res.BytesTransferred,
@@ -775,27 +1116,61 @@ func (d *Daemon) ipcHandler() http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		online := 0
-		for _, p := range d.mergedPeers() {
-			if p.Online {
-				online++
+		writeJSON(w, d.Status())
+	})
+
+	mux.HandleFunc("/events", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.WriteHeader(http.StatusOK)
+
+		ch, unsub := d.Subscribe()
+		defer unsub()
+
+		initEv := Event{
+			Type:      EventDaemonStatus,
+			Timestamp: time.Now().UTC(),
+			Data:      d.Status(),
+		}
+		if raw, err := json.Marshal(initEv); err == nil {
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", initEv.Type, raw)
+			flusher.Flush()
+		}
+
+		keepalive := time.NewTicker(15 * time.Second)
+		defer keepalive.Stop()
+
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-d.stopCh:
+				return
+			case <-keepalive.C:
+				_, _ = fmt.Fprint(w, ": ping\n\n")
+				flusher.Flush()
+			case ev, ok := <-ch:
+				if !ok {
+					return
+				}
+				raw, err := json.Marshal(ev)
+				if err != nil {
+					continue
+				}
+				_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, raw)
+				flusher.Flush()
 			}
 		}
-		d.mu.Lock()
-		inboxCount := len(d.inbox)
-		d.mu.Unlock()
-		writeJSON(w, StatusResponse{
-			Running:     true,
-			PeerID:      d.identity.PeerID(),
-			ShortID:     d.identity.ShortID(),
-			DeviceName:  d.cfg.DeviceName,
-			ListenAddr:  d.ListenAddr(),
-			LANEnabled:  d.cfg.EnableLAN && d.lan != nil,
-			SignalURL:   d.cfg.SignalURL,
-			OnlinePeers: online,
-			InboxCount:  inboxCount,
-			StartedAt:   d.startedAt,
-		})
 	})
 
 	mux.HandleFunc("/peers", func(w http.ResponseWriter, r *http.Request) {
@@ -803,8 +1178,7 @@ func (d *Daemon) ipcHandler() http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		d.refreshWANPeers(r.Context(), nil)
-		writeJSON(w, map[string]any{"peers": d.mergedPeers()})
+		writeJSON(w, map[string]any{"peers": d.RefreshPeers(r.Context())})
 	})
 
 	mux.HandleFunc("/peers/trust", func(w http.ResponseWriter, r *http.Request) {
@@ -817,64 +1191,15 @@ func (d *Daemon) ipcHandler() http.Handler {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		var p peers.Peer
-		if req.Ticket != "" {
-			t, err := peers.DecodePairTicket(req.Ticket)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
+		p, err := d.TrustPeer(req)
+		if err != nil {
+			status := http.StatusBadRequest
+			if err.Error() == "peer not found" {
+				status = http.StatusNotFound
 			}
-			name := req.Name
-			if name == "" {
-				name = t.Name
-			}
-			p = peers.Peer{
-				ID:          t.Fingerprint,
-				Name:        name,
-				Fingerprint: t.Fingerprint,
-				PublicKey:   t.PublicKey,
-				LastAddrs:   t.Addrs,
-				Trusted:     true,
-				AutoAccept:  req.AutoAccept,
-				AddedAt:     time.Now().UTC(),
-			}
-		} else if req.IDOrName != "" {
-			var found *PeerView
-			for _, pv := range d.mergedPeers() {
-				if pv.ID == req.IDOrName || strings.EqualFold(pv.Name, req.IDOrName) ||
-					strings.HasPrefix(pv.ID, strings.ReplaceAll(req.IDOrName, "-", "")) {
-					cp := pv
-					found = &cp
-					break
-				}
-			}
-			if found == nil {
-				http.Error(w, "peer not found", http.StatusNotFound)
-				return
-			}
-			name := req.Name
-			if name == "" {
-				name = found.Name
-			}
-			p = peers.Peer{
-				ID:          found.ID,
-				Name:        name,
-				Fingerprint: found.Fingerprint,
-				PublicKey:   found.PublicKey,
-				LastAddrs:   found.Addrs,
-				Trusted:     true,
-				AutoAccept:  req.AutoAccept,
-				AddedAt:     time.Now().UTC(),
-			}
-		} else {
-			http.Error(w, "provide id_or_name or ticket", http.StatusBadRequest)
+			http.Error(w, err.Error(), status)
 			return
 		}
-		if err := d.store.Upsert(p); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		d.notifyPeerStoreChanged()
 		writeJSON(w, p)
 	})
 
@@ -884,11 +1209,10 @@ func (d *Daemon) ipcHandler() http.Handler {
 			return
 		}
 		id := strings.TrimPrefix(r.URL.Path, "/peers/")
-		if err := d.store.Remove(id); err != nil {
+		if err := d.RemovePeer(id); err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
-		d.notifyPeerStoreChanged()
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -910,18 +1234,29 @@ func (d *Daemon) ipcHandler() http.Handler {
 		writeJSON(w, resp)
 	})
 
+	mux.HandleFunc("/transfers/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/transfers/"), "/")
+		if len(parts) != 2 || parts[1] != "cancel" {
+			http.Error(w, "invalid path", http.StatusBadRequest)
+			return
+		}
+		if err := d.CancelTransfer(parts[0]); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
 	mux.HandleFunc("/inbox", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		d.mu.Lock()
-		items := make([]InboxItem, 0, len(d.inbox))
-		for _, p := range d.inbox {
-			items = append(items, p.item)
-		}
-		d.mu.Unlock()
-		writeJSON(w, map[string]any{"items": items})
+		writeJSON(w, map[string]any{"items": d.Inbox()})
 	})
 
 	mux.HandleFunc("/inbox/", func(w http.ResponseWriter, r *http.Request) {
@@ -944,16 +1279,9 @@ func (d *Daemon) ipcHandler() http.Handler {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 
-		d.mu.Lock()
-		p, ok := d.inbox[id]
-		d.mu.Unlock()
-		if !ok {
-			http.Error(w, "inbox item not found", http.StatusNotFound)
+		if err := d.RespondInbox(id, action == "accept", body.DestDir); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
 			return
-		}
-		select {
-		case p.decisionCh <- inboxDecision{accept: action == "accept", destDir: body.DestDir}:
-		default:
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -987,7 +1315,13 @@ func classifyAddr(addr net.Addr) transport.PathType {
 		return transport.PathDirectLAN
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+	if ip == nil {
+		return transport.PathDirectLAN
+	}
+	if signaling.IsOverlayIP(ip) {
+		return transport.PathDirectOverlay
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
 		return transport.PathDirectLAN
 	}
 	return transport.PathDirectUPnP

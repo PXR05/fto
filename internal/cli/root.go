@@ -45,6 +45,8 @@ func Execute(args []string) int {
 			return runPair(args[1:])
 		case "inbox":
 			return runInbox(args[1:])
+		case "ui":
+			return runUI(args[1:])
 		case "update":
 			return runUpdate(args[1:])
 		case "version", "-v", "--version":
@@ -209,6 +211,7 @@ func printUsage() {
 
 Usage:
   fto                                Launch interactive TUI (Send / Receive / Peers)
+  fto ui                             Launch native desktop GUI (fto-ui)
   fto send [flags] <path...>         Send file(s) or folder(s) (use --to <peer> via daemon)
   fto receive [flags] [code|offer]   Receive file(s) headlessly
   fto daemon <cmd>                   Manage background daemon (run/start/stop/status/install/uninstall)

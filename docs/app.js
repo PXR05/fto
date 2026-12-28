@@ -15,7 +15,8 @@
   const archLabels = { amd64: "x64", arm64: "ARM64" };
   const pkgLabels = {
     installer: "installer",
-    binary: "binary",
+    binary: "CLI binary",
+    ui: "UI binary",
     deb: ".deb",
     rpm: ".rpm",
     appimage: "AppImage",
@@ -23,17 +24,20 @@
   const pkgOptionsByOS = {
     windows: [
       { id: "installer", label: "Installer" },
-      { id: "binary", label: "Binary" },
+      { id: "ui", label: "UI" },
+      { id: "binary", label: "CLI" },
     ],
     macos: [
       { id: "installer", label: "Installer" },
-      { id: "binary", label: "Binary" },
+      { id: "ui", label: "UI" },
+      { id: "binary", label: "CLI" },
     ],
     linux: [
       { id: "deb", label: ".deb" },
       { id: "rpm", label: ".rpm" },
       { id: "appimage", label: "AppImage" },
-      { id: "binary", label: "Binary" },
+      { id: "ui", label: "UI" },
+      { id: "binary", label: "CLI" },
     ],
   };
 
@@ -96,14 +100,19 @@
 
   function expectedFilename(os, arch, pkg) {
     if (os === "windows") {
-      return pkg === "installer" ? `fto-windows-${arch}-setup.exe` : `fto-windows-${arch}.exe`;
+      if (pkg === "installer") return `fto-windows-${arch}-setup.exe`;
+      if (pkg === "ui") return `fto-ui-windows-${arch}.exe`;
+      return `fto-windows-${arch}.exe`;
     }
     if (os === "macos") {
-      return pkg === "installer" ? `fto-darwin-${arch}.pkg` : `fto-darwin-${arch}`;
+      if (pkg === "installer") return `fto-darwin-${arch}.pkg`;
+      if (pkg === "ui") return `fto-ui-darwin-${arch}`;
+      return `fto-darwin-${arch}`;
     }
     if (pkg === "deb") return `fto-linux-${arch}.deb`;
     if (pkg === "rpm") return `fto-linux-${arch}.rpm`;
     if (pkg === "appimage") return `fto-linux-${arch}.AppImage`;
+    if (pkg === "ui") return `fto-ui-linux-${arch}`;
     return `fto-linux-${arch}`;
   }
 
@@ -148,7 +157,7 @@
 
     let asset = resolveAsset(state.os, state.arch, state.pkg);
     let activePkg = state.pkg;
-    if (releaseAssets.length && !asset && state.pkg !== "binary") {
+    if (!userOverrode && releaseAssets.length && !asset && state.pkg !== "binary" && state.pkg !== "ui") {
       const fallbackBinary = resolveAsset(state.os, state.arch, "binary");
       if (fallbackBinary) {
         asset = fallbackBinary;
@@ -303,6 +312,153 @@
       if (!el) return;
       const ok = await writeClipboard(el.innerText.trim());
       flashButton(btn, btn, ok, "Copy");
+    }
+  });
+
+  const previewSubEl = document.getElementById("preview-sub");
+  const previewSubByTab = {
+    desktop: 'Launch FTO from your app menu, or run <code>fto ui</code>.',
+    cli: 'Run <code>fto</code> to open the interactive terminal UI.',
+    mobile: 'iOS and Android apps are planned.',
+  };
+  const previewTabs = document.querySelectorAll("[data-interface-tab]");
+  const previewPanels = document.querySelectorAll("[data-interface-panel]");
+  previewTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const target = tab.dataset.interfaceTab;
+      previewTabs.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.interfaceTab === target)));
+      previewPanels.forEach((p) => {
+        p.hidden = p.dataset.interfacePanel !== target;
+      });
+      if (previewSubEl && previewSubByTab[target]) {
+        previewSubEl.innerHTML = previewSubByTab[target];
+      }
+    });
+  });
+
+  const lightboxEl = document.getElementById("preview-lightbox");
+  const lightboxImg = document.getElementById("lightbox-img");
+  const lightboxCaption = document.getElementById("lightbox-caption");
+  const lightboxStrip = document.getElementById("lightbox-strip");
+  const lightboxClose = document.getElementById("lightbox-close");
+  const lightboxPrev = document.getElementById("lightbox-prev");
+  const lightboxNext = document.getElementById("lightbox-next");
+
+  let galleryItems = [];
+  let galleryIdx = 0;
+  let pushedLightboxHistory = false;
+
+  function renderLightbox() {
+    if (!galleryItems.length || !lightboxImg) return;
+    const item = galleryItems[galleryIdx];
+    lightboxImg.src = item.src;
+    lightboxImg.alt = item.alt;
+    if (lightboxCaption) lightboxCaption.textContent = item.caption;
+    if (lightboxStrip) {
+      lightboxStrip.querySelectorAll(".lightbox-thumb").forEach((btn, i) => {
+        btn.setAttribute("aria-current", i === galleryIdx ? "true" : "false");
+      });
+    }
+  }
+
+  function openLightbox(panel, startIdx) {
+    if (!lightboxEl || !panel) return;
+    const cards = Array.from(panel.querySelectorAll(".preview-card"));
+    galleryItems = cards
+      .map((card) => {
+        const img = card.querySelector("img");
+        const cap = card.querySelector(".preview-caption");
+        if (!img) return null;
+        return {
+          src: img.getAttribute("src") || "",
+          alt: img.getAttribute("alt") || "",
+          caption: cap ? cap.textContent.trim() : "",
+        };
+      })
+      .filter(Boolean);
+    if (!galleryItems.length) return;
+
+    galleryIdx = Math.max(0, Math.min(startIdx, galleryItems.length - 1));
+    if (lightboxStrip) {
+      lightboxStrip.innerHTML = "";
+      galleryItems.forEach((item, i) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "lightbox-thumb";
+        btn.setAttribute("aria-label", item.caption || `Screenshot ${i + 1}`);
+        const thumbImg = document.createElement("img");
+        thumbImg.src = item.src;
+        thumbImg.alt = "";
+        btn.appendChild(thumbImg);
+        btn.addEventListener("click", () => {
+          galleryIdx = i;
+          renderLightbox();
+        });
+        lightboxStrip.appendChild(btn);
+      });
+    }
+    renderLightbox();
+    if (!lightboxEl.open) {
+      lightboxEl.showModal();
+      history.pushState({ ftoLightbox: true }, "");
+      pushedLightboxHistory = true;
+    }
+  }
+
+  function stepLightbox(delta) {
+    if (!galleryItems.length) return;
+    galleryIdx = (galleryIdx + delta + galleryItems.length) % galleryItems.length;
+    renderLightbox();
+  }
+
+  document.querySelectorAll(".preview-grid").forEach((grid) => {
+    const frames = Array.from(grid.querySelectorAll(".preview-frame"));
+    frames.forEach((frame, idx) => {
+      frame.setAttribute("tabindex", "0");
+      frame.setAttribute("role", "button");
+      const cap = frame.closest(".preview-card")?.querySelector(".preview-caption")?.textContent?.trim();
+      frame.setAttribute("aria-label", cap ? `Inspect ${cap}` : "Inspect screenshot");
+      frame.addEventListener("click", () => openLightbox(grid, idx));
+      frame.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openLightbox(grid, idx);
+        }
+      });
+    });
+  });
+
+  lightboxClose?.addEventListener("click", () => lightboxEl?.close());
+  lightboxPrev?.addEventListener("click", () => stepLightbox(-1));
+  lightboxNext?.addEventListener("click", () => stepLightbox(1));
+
+  lightboxEl?.addEventListener("click", (e) => {
+    if (!e.target.closest(".lightbox-img, .lightbox-nav, .lightbox-thumb, .lightbox-close")) {
+      lightboxEl.close();
+    }
+  });
+
+  lightboxEl?.addEventListener("close", () => {
+    if (pushedLightboxHistory) {
+      pushedLightboxHistory = false;
+      history.back();
+    }
+  });
+
+  window.addEventListener("popstate", () => {
+    if (lightboxEl?.open) {
+      pushedLightboxHistory = false;
+      lightboxEl.close();
+    }
+  });
+
+  lightboxEl?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      stepLightbox(-1);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      stepLightbox(1);
     }
   });
 })();
