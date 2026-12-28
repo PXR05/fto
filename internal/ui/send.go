@@ -298,7 +298,7 @@ func (s *sendScreen) View() string {
 			if s.cfg.SignalURL == "" {
 				b.WriteString(styleMuted.Render("Signal: off (LAN / ticket only)") + "\n\n")
 			} else if s.host.SignalWarning != "" {
-				b.WriteString(styleWarning.Render("Signal unreachable — LAN / ticket fallback") + "\n\n")
+				b.WriteString(styleWarning.Render("Signal unreachable | LAN / ticket fallback") + "\n\n")
 			} else {
 				b.WriteString(styleMuted.Render("Signal: "+s.cfg.SignalURL+" (--signal / --no-signal)") + "\n\n")
 			}

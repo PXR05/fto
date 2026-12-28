@@ -93,6 +93,7 @@ jobs:
 
           (
             cd desktop
+            MYGO_LDFLAGS="-X fto/internal/cli.Version=${VERSION} -X fto/internal/config.BuildChannel=release" \
             mygo build \
               -platform windows/amd64,windows/arm64,darwin/amd64,darwin/arm64,linux/amd64,linux/arm64 \
               -version "$VERSION" \

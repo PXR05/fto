@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+
+	"fto/internal/config"
 )
 
 func uiBinaryName(goos string) string {
@@ -26,7 +28,7 @@ func findUIBinary(goos, selfExe string, lookPath func(string) (string, error)) (
 			candidates = append(candidates, filepath.Join(filepath.Dir(resolved), name))
 		}
 	}
-	if goos == "darwin" {
+	if goos == "darwin" && !config.IsDev() {
 		candidates = append(candidates,
 			"/Applications/FTO.app/Contents/MacOS/FTO",
 			"/Applications/FTO.app/Contents/MacOS/fto-ui",

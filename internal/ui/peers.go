@@ -187,7 +187,7 @@ func (p *peersScreen) View() string {
 
 		if len(p.inbox) > 0 {
 			it := p.inbox[0]
-			b.WriteString("  " + styleWarning.Render(fmt.Sprintf("Incoming from %s: %s (%s) — press a to accept, x to reject",
+			b.WriteString("  " + styleWarning.Render(fmt.Sprintf("Incoming from %s: %s (%s) | press a to accept, x to reject",
 				it.PeerName, it.Name, FormatBytes(it.TotalSize))) + "\n\n")
 		}
 

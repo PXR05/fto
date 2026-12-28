@@ -3,20 +3,64 @@ package main
 import (
 	"context"
 	"log"
+	"path/filepath"
 	"sync/atomic"
 
 	desktopui "fto/desktop/ui"
+	"fto/internal/config"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
+type desktopChannelMeta struct {
+	appName     string
+	windowTitle string
+	stateKey    string
+	trayID      string
+	openLabel   string
+	quitLabel   string
+}
+
+func channelMeta() desktopChannelMeta {
+	if config.IsDev() {
+		return desktopChannelMeta{
+			appName:     "FTO Dev",
+			windowTitle: "FTO (dev)",
+			stateKey:    "fto-dev-main",
+			trayID:      "fto-dev-tray",
+			openLabel:   "Open FTO (dev)",
+			quitLabel:   "Quit FTO (dev)",
+		}
+	}
+	return desktopChannelMeta{
+		appName:     "FTO",
+		windowTitle: "FTO",
+		stateKey:    "fto-main",
+		trayID:      "fto-tray",
+		openLabel:   "Open FTO",
+		quitLabel:   "Quit FTO",
+	}
+}
+
+func uiDataDir(configDir string) string {
+	return filepath.Join(configDir, "ui")
+}
+
 func main() {
 	desktopui.RegisterFonts()
+
+	configDir, err := config.ConfigDir()
+	if err != nil {
+		log.Fatalf("fto config dir: %v", err)
+	}
+	meta := channelMeta()
+	mygo.App.SetName(meta.appName)
+	mygo.App.SetPath(mygo.PathUserData, uiDataDir(configDir))
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	defer rootCancel()
 
-	backend, err := desktopui.ConnectOrStart(rootCtx, "")
+	backend, err := desktopui.ConnectOrStart(rootCtx, configDir)
 	if err != nil {
 		log.Fatalf("fto backend init: %v", err)
 	}
@@ -24,7 +68,6 @@ func main() {
 
 	var quitting atomic.Bool
 
-	mygo.App.SetName("FTO")
 	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
 		quitting.Store(true)
 		rootCancel()
@@ -33,14 +76,14 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:           "FTO",
+			Title:           meta.windowTitle,
 			Width:           960,
 			Height:          640,
 			MinWidth:        820,
 			MinHeight:       560,
 			BackgroundColor: "#050507",
 			TitleBarStyle:   mygo.TitleBarHidden,
-			StateKey:        "fto-main",
+			StateKey:        meta.stateKey,
 			Content:         ui.View(appUI.View),
 		})
 		appUI.BindWindow(win)
@@ -66,7 +109,7 @@ func main() {
 
 		menu := mygo.NewMenu([]*mygo.MenuItem{
 			{
-				Label: "Open FTO",
+				Label: meta.openLabel,
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 					win.Show()
 					win.Focus()
@@ -74,7 +117,7 @@ func main() {
 			},
 			mygo.Separator(),
 			{
-				Label: "Quit FTO",
+				Label: meta.quitLabel,
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 					quitting.Store(true)
 					mygo.App.Quit()
@@ -82,9 +125,9 @@ func main() {
 			},
 		})
 		mygo.NewTray(mygo.TrayOptions{
-			ID:      "fto-tray",
+			ID:      meta.trayID,
 			Icon:    desktopui.BrandIconPNG(32),
-			ToolTip: "FTO",
+			ToolTip: meta.windowTitle,
 			Menu:    menu,
 		})
 

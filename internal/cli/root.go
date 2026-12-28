@@ -145,7 +145,7 @@ func printSignalNotice(signalURL string) {
 		return
 	}
 	if signalURL == config.DefaultSignalURL {
-		fmt.Printf("Signaling: %s (default — override with --signal <url> or disable with --no-signal)\n", signalURL)
+		fmt.Printf("Signaling: %s (default | override with --signal <url> or disable with --no-signal)\n", signalURL)
 		return
 	}
 	fmt.Printf("Signaling: %s\n", signalURL)
