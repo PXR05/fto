@@ -25,6 +25,7 @@ type App struct {
 	onNotify    func(title, body string)
 	seenInbox   map[string]struct{}
 	activeOneOf *OneOffHandle
+	oneOffGen   uint64
 	noticeTimer *time.Timer
 
 	tab         *ui.Signal[string]
@@ -33,9 +34,11 @@ type App struct {
 	noticeMsg   *ui.Signal[string]
 	noticeKind  *ui.Signal[string]
 
-	inbox     *ui.Signal[[]app.InboxItem]
-	transfers *ui.Signal[[]app.TransferProgressEvent]
-	peers     *ui.Signal[[]app.PeerView]
+	inbox        *ui.Signal[[]app.InboxItem]
+	transfers    *ui.Signal[[]app.TransferProgressEvent]
+	transferIDs  *ui.Signal[[]string]
+	transferByID map[string]*ui.Signal[app.TransferProgressEvent]
+	peers        *ui.Signal[[]app.PeerView]
 
 	selectedPaths *ui.Signal[[]string]
 	dragHover     *ui.Signal[bool]
@@ -45,7 +48,8 @@ type App struct {
 	oneOffActive  *ui.Signal[bool]
 	oneOffCode    *ui.Signal[string]
 	oneOffTicket  *ui.Signal[string]
-	oneOffQR      *ui.Signal[*ui.Bitmap]
+	oneOffQR         *ui.Signal[*ui.Bitmap]
+	oneOffTransferID *ui.Signal[string]
 
 	receiveInput *ui.Signal[string]
 	receiving    *ui.Signal[bool]
@@ -81,10 +85,12 @@ func NewApp(backend Backend) *App {
 		backendMode:            ui.NewSignal(mode),
 		noticeMsg:              ui.NewSignal(""),
 		noticeKind:             ui.NewSignal(""),
-		inbox:                  ui.NewSignalFunc([]app.InboxItem(nil), nil),
+		inbox:                  ui.NewSignalFunc([]app.InboxItem(nil), inboxEqual),
 		transfers:              ui.NewSignalFunc([]app.TransferProgressEvent(nil), nil),
-		peers:                  ui.NewSignalFunc([]app.PeerView(nil), nil),
-		selectedPaths:          ui.NewSignalFunc([]string(nil), nil),
+		transferIDs:            ui.NewSignalFunc([]string(nil), stringsEqual),
+		transferByID:           make(map[string]*ui.Signal[app.TransferProgressEvent]),
+		peers:                  ui.NewSignalFunc([]app.PeerView(nil), peersEqual),
+		selectedPaths:          ui.NewSignalFunc([]string(nil), stringsEqual),
 		dragHover:              ui.NewSignal(false),
 		targetPeer:             ui.NewSignal(""),
 		compress:               ui.NewSignal(false),
@@ -93,6 +99,7 @@ func NewApp(backend Backend) *App {
 		oneOffCode:             ui.NewSignal(""),
 		oneOffTicket:           ui.NewSignal(""),
 		oneOffQR:               ui.NewSignal[*ui.Bitmap](nil),
+		oneOffTransferID:       ui.NewSignal(""),
 		receiveInput:           ui.NewSignal(""),
 		receiving:              ui.NewSignal(false),
 		pairTicket:             ui.NewSignal(""),
@@ -181,12 +188,7 @@ func (a *App) loadInitial(ctx context.Context) {
 		a.post(func() { a.status.Set(st) })
 	}
 	if ps, err := a.backend.Peers(ctx); err == nil {
-		a.post(func() {
-			a.peers.Set(ps)
-			if a.targetPeer.Peek() == "" && len(ps) > 0 {
-				a.targetPeer.Set(ps[0].Name)
-			}
-		})
+		a.setPeers(ps)
 	}
 	if items, err := a.backend.Inbox(ctx); err == nil {
 		a.applyInbox(items, false)
@@ -247,12 +249,7 @@ func (a *App) handleEvent(ev app.Event) {
 		}
 	case app.EventPeersUpdated:
 		if payload, ok := decodeEventPayload[app.PeersUpdatedEvent](ev.Data); ok {
-			a.post(func() {
-				a.peers.Set(payload.Peers)
-				if a.targetPeer.Peek() == "" && len(payload.Peers) > 0 {
-					a.targetPeer.Set(payload.Peers[0].Name)
-				}
-			})
+			a.setPeers(payload.Peers)
 		}
 	case app.EventDaemonStatus:
 		if st, ok := decodeEventPayload[app.StatusSnapshot](ev.Data); ok {
@@ -294,6 +291,89 @@ func (a *App) applyInbox(items []app.InboxItem, notifyNew bool) {
 	}
 }
 
+func stringsEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func peersEqual(a, b []app.PeerView) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].Name != b[i].Name ||
+			a[i].Fingerprint != b[i].Fingerprint ||
+			a[i].Source != b[i].Source ||
+			a[i].Trusted != b[i].Trusted ||
+			a[i].AutoAccept != b[i].AutoAccept ||
+			a[i].Online != b[i].Online {
+			return false
+		}
+	}
+	return true
+}
+
+func inboxEqual(a, b []app.InboxItem) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].PeerName != b[i].PeerName ||
+			a[i].Name != b[i].Name ||
+			a[i].TotalSize != b[i].TotalSize {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizePeers(ps []app.PeerView) []app.PeerView {
+	if len(ps) == 0 {
+		return nil
+	}
+	out := make([]app.PeerView, len(ps))
+	for i, p := range ps {
+		p.LastSeen = time.Time{}
+		p.Addrs = nil
+		out[i] = p
+	}
+	return out
+}
+
+func (a *App) setPeers(ps []app.PeerView) {
+	norm := normalizePeers(ps)
+	a.post(func() {
+		a.peers.Set(norm)
+		if a.targetPeer.Peek() == "" && len(norm) > 0 {
+			a.targetPeer.Set(norm[0].ID)
+		}
+	})
+}
+
+func (a *App) transferSignal(id string) *ui.Signal[app.TransferProgressEvent] {
+	sig, ok := a.transferByID[id]
+	if !ok {
+		sig = ui.NewSignal(app.TransferProgressEvent{ID: id})
+		a.transferByID[id] = sig
+	}
+	return sig
+}
+
+func (a *App) clearTransfers() {
+	a.transfers.Set(nil)
+	a.transferIDs.Set(nil)
+	clear(a.transferByID)
+}
+
 func (a *App) upsertTransfer(ev app.TransferProgressEvent) {
 	a.post(func() {
 		cur := a.transfers.Peek()
@@ -311,9 +391,26 @@ func (a *App) upsertTransfer(ev app.TransferProgressEvent) {
 			next = append([]app.TransferProgressEvent{ev}, next...)
 		}
 		if len(next) > 20 {
+			for _, dropped := range next[20:] {
+				delete(a.transferByID, dropped.ID)
+			}
 			next = next[:20]
 		}
+		a.transferSignal(ev.ID).Set(ev)
 		a.transfers.Set(next)
+		ids := make([]string, len(next))
+		for i, tr := range next {
+			ids[i] = tr.ID
+		}
+		a.transferIDs.Set(ids)
+		if ev.State == "transferring" || ev.State == "verifying" || ev.State == "completed" {
+			if ev.Direction == "send" && a.sending.Peek() {
+				a.sending.Set(false)
+			}
+			if ev.Direction == "receive" && a.receiving.Peek() {
+				a.receiving.Set(false)
+			}
+		}
 	})
 }
 
@@ -339,7 +436,13 @@ func (a *App) addPaths(paths []string) {
 				next = append(next, p)
 			}
 		}
+		if len(next) == len(cur) {
+			return
+		}
 		a.selectedPaths.Set(next)
+		if a.oneOffActive.Peek() {
+			a.restartOneOffHost()
+		}
 	})
 }
 
@@ -352,8 +455,35 @@ func (a *App) removePath(target string) {
 				next = append(next, p)
 			}
 		}
+		if len(next) == len(cur) {
+			return
+		}
 		a.selectedPaths.Set(next)
+		if a.oneOffActive.Peek() {
+			if len(next) == 0 {
+				a.cancelOneOffHost()
+			} else {
+				a.restartOneOffHost()
+			}
+		}
 	})
+}
+
+func (a *App) clearPaths() {
+	a.post(func() {
+		a.selectedPaths.Set(nil)
+		if a.oneOffActive.Peek() {
+			a.cancelOneOffHost()
+		}
+	})
+}
+
+func (a *App) openPath(target string) {
+	go func() {
+		if err := openLocalPath(target); err != nil {
+			a.setNotice("err", err.Error())
+		}
+	}()
 }
 
 func (a *App) copyText(text, label string) {
@@ -417,9 +547,9 @@ func (a *App) View() {
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Height(s.Fill),
-				s.PaddingLeft(16),
-				s.PaddingRight(16),
-				s.PaddingBottom(16),
+				s.PaddingLeft(12),
+				s.PaddingRight(12),
+				s.PaddingBottom(12),
 				s.Gap(12),
 				s.Position(s.Relative),
 				s.Dynamic(func() s.Attr {
@@ -524,60 +654,6 @@ func (a *App) View() {
 		})
 
 		a.viewAddPeerDialog()
-	})
-}
-
-func (a *App) viewIncomingToast() {
-	items := a.inbox.Get()
-	if len(items) == 0 {
-		return
-	}
-	it := items[0]
-	ui.Row().Style(
-		s.Background(colorSurface2),
-		s.BorderWidth(1),
-		s.BorderColor(colorLineStrong),
-		s.Radius(10),
-		s.PaddingX(12),
-		s.PaddingY(8),
-		s.Align(s.Center),
-		s.Gap(10),
-		styleItemMotion,
-	).Children(func() {
-		ui.Box().Style(
-			s.Width(6),
-			s.Height(6),
-			s.Radius(999),
-			s.Background(colorAccent),
-			s.NoShrink(true),
-		)
-		ui.Text(fmt.Sprintf("%s from %s", it.Name, it.PeerName)).Style(
-			s.Font(fontDisplay),
-			s.FontSize(12),
-			s.FontWeight(s.Semibold),
-			s.TextColor(colorInk),
-			s.NoWrap(true),
-		)
-		ui.Text(formatBytes(it.TotalSize)).Style(styleMonoDim, s.NoWrap(true), s.NoShrink(true))
-		if len(items) > 1 {
-			ui.Text(fmt.Sprintf("+%d", len(items)-1)).Style(styleMonoDim, s.NoWrap(true), s.NoShrink(true))
-		}
-		ui.ButtonBase().OnClick(func() {
-			a.respondInbox(it.ID, true, "")
-		}).Style(stylePrimaryBtn, s.PaddingX(10), s.PaddingY(5), s.NoShrink(true)).Children(func() {
-			ui.Icon(iconCheck).Style(s.Width(12), s.Height(12))
-			ui.Text("Accept")
-		})
-		ui.ButtonBase().OnClick(func() {
-			a.tab.Set("receive")
-		}).Style(styleSecondaryBtn, s.PaddingX(10), s.PaddingY(5), s.NoShrink(true)).Children(func() {
-			ui.Text("View")
-		})
-		ui.ButtonBase().OnClick(func() {
-			a.respondInbox(it.ID, false, "")
-		}).Style(styleGhostIconBtn, s.NoShrink(true)).Children(func() {
-			ui.Icon(iconClose).Style(s.Width(13), s.Height(13))
-		})
 	})
 }
 
@@ -696,129 +772,3 @@ func (a *App) railItem(id, label string, ic *ui.SVG) {
 		})
 }
 
-func (a *App) viewActivityTile(slot *ui.Transition, _ bool) {
-	ui.Column().Style(styleBentoTile, s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12), ui.Animate(slot)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text("Activity").Style(styleTileTitle)
-			ui.Box().DragWindow().Style(s.Grow(1), s.Height(22))
-			ui.ButtonBase().OnClick(func() {
-				a.transfers.Set(nil)
-			}).Style(styleGhostIconBtn).Children(func() {
-				ui.Text("Clear").Style(styleMonoDim)
-			})
-		})
-
-		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				ui.For(a.transfers, func(tr app.TransferProgressEvent) string { return tr.ID }, func(tr app.TransferProgressEvent) {
-					ui.Column().Style(styleTileInner, s.Width(s.Fill), s.Gap(6), styleItemMotion).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-							if tr.State == "completed" {
-								ui.Icon(iconCheck).Style(s.Width(14), s.Height(14), s.TextColor(colorGood), s.NoShrink(true))
-							}
-							name := tr.FileName
-							if name == "" {
-								name = tr.ID
-							}
-							ui.Text(name).Style(
-								s.Font(fontDisplay),
-								s.FontSize(13),
-								s.FontWeight(s.Semibold),
-								s.TextColor(colorInk),
-								s.Grow(1),
-								s.SingleLine(true),
-							)
-							if tr.PathType != "" {
-								ui.Text(tr.PathType).Style(styleMonoGood, s.NoWrap(true), s.NoShrink(true))
-							}
-							if tr.State == "transferring" || tr.State == "connecting" || tr.State == "waiting_for_peer" || tr.State == "handshaking" {
-								id := tr.ID
-								ui.ButtonBase().OnClick(func() {
-									if a.backend != nil {
-										go func() {
-											_ = a.backend.CancelTransfer(a.ctx(), id)
-										}()
-									}
-								}).Style(styleGhostIconBtn, s.NoShrink(true)).Children(func() {
-									ui.Icon(iconClose).Style(s.Width(13), s.Height(13))
-								})
-							}
-						})
-
-						if tr.State != "completed" {
-							pct := 0.0
-							if tr.TotalBytes > 0 {
-								pct = float64(tr.BytesTransferred) / float64(tr.TotalBytes)
-								if pct > 1 {
-									pct = 1
-								}
-							} else if tr.State == "connecting" || tr.State == "handshaking" || tr.State == "waiting_for_peer" {
-								pct = -1
-							}
-							ui.ProgressBar(pct).Style(
-								s.Width(s.Fill),
-								s.Height(4),
-								s.Background(colorLine),
-								s.TextColor(colorAccent),
-							)
-						}
-
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-							if tr.State == "completed" {
-								ui.Text(formatBytes(tr.BytesTransferred)).Style(styleMonoDim, s.NoWrap(true), s.NoShrink(true))
-							} else {
-								ui.Text(fmt.Sprintf("%s / %s", formatBytes(tr.BytesTransferred), formatBytes(tr.TotalBytes))).Style(styleMonoDim, s.NoWrap(true), s.NoShrink(true))
-								if tr.SpeedBps > 0 {
-									ui.Text(formatSpeed(tr.SpeedBps)).Style(styleMonoDim, s.NoWrap(true), s.NoShrink(true))
-								}
-							}
-							ui.Spacer()
-							if tr.SHA256 != "" {
-								ui.Text(shortHash(tr.SHA256)).Style(styleMonoGood, s.NoWrap(true), s.NoShrink(true))
-							} else if tr.Error != "" {
-								ui.Text(tr.Error).Style(s.Font(fontDisplay), s.FontSize(11), s.TextColor(colorDanger), s.SingleLine(true))
-							}
-						})
-					})
-				})
-			})
-		})
-	})
-}
-
-func (a *App) viewInboxTile(slot *ui.Transition) {
-	ui.Column().Style(styleBentoTile, s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.BorderColor(colorLineStrong), s.Gap(12), ui.Animate(slot)).Children(func() {
-		ui.Text("Incoming").Style(styleTileTitle)
-
-		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				ui.For(a.inbox, func(it app.InboxItem) string { return it.ID }, func(it app.InboxItem) {
-					ui.Column().Style(styleTileInner, s.Width(s.Fill), s.Gap(8), styleItemMotion).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-							ui.Text(fmt.Sprintf("%s from %s", it.Name, it.PeerName)).Style(s.Font(fontDisplay), s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(colorInk), s.Grow(1), s.SingleLine(true))
-							ui.Text(formatBytes(it.TotalSize)).Style(styleMonoDim, s.NoWrap(true), s.NoShrink(true))
-						})
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-							ui.ButtonBase().OnClick(func() {
-								a.respondInbox(it.ID, true, "")
-							}).Style(stylePrimaryBtn, s.Grow(1), s.PaddingX(10), s.PaddingY(6)).Children(func() {
-								ui.Icon(iconCheck).Style(s.Width(13), s.Height(13))
-								ui.Text("Accept")
-							})
-							ui.ButtonBase().OnClick(func() {
-								a.acceptInboxWithFolder(it.ID)
-							}).Style(styleSecondaryBtn, s.PaddingX(10), s.PaddingY(6)).Children(func() {
-								ui.Icon(iconFolder).Style(s.Width(13), s.Height(13))
-							})
-							ui.ButtonBase().OnClick(func() {
-								a.respondInbox(it.ID, false, "")
-							}).Style(styleDangerBtn, s.PaddingX(10), s.PaddingY(6)).Children(func() {
-								ui.Text("Reject")
-							})
-						})
-					})
-				})
-			})
-		})
-	})
-}

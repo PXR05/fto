@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fto/internal/config"
 	"bufio"
 	"bytes"
 	"context"
@@ -291,6 +292,10 @@ func (c *Client) RespondInbox(ctx context.Context, id string, accept bool, destD
 	return c.doJSON(ctx, http.MethodPost, "/inbox/"+id+"/"+action, map[string]string{
 		"dest_dir": destDir,
 	}, nil)
+}
+
+func (c *Client) ReloadConfig(ctx context.Context, cfg config.DaemonConfig) error {
+	return c.doJSON(ctx, http.MethodPost, "/config/reload", cfg, nil)
 }
 
 func (c *Client) Stop(ctx context.Context) error {

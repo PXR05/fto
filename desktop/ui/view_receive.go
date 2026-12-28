@@ -14,11 +14,7 @@ import (
 )
 
 func (a *App) viewReceive() {
-	ui.Row().Style(
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Gap(12),
-	).Children(func() {
+	bentoPage(func() {
 		ui.Column().Style(styleBentoTile, s.Grow(1), s.Height(s.Fill), s.Gap(20), ui.Animate(trMorphPrimary)).Children(func() {
 			ui.Column().Style(
 				s.Width(s.Fill),
@@ -53,21 +49,18 @@ func (a *App) viewReceive() {
 
 					ui.TextInput(a.receiveInput).
 						Placeholder("ABCD-2345 or fto:...").
-						OnSubmit(func() { a.startReceive() }).
+						OnSubmit(a.startReceive).
 						Label("Transfer code or ticket").
 						Style(s.Width(s.Fill), s.Font(fontMono), s.FontSize(18), s.PaddingY(14))
 
 					ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-						ui.ButtonBase().OnClick(func() {
-							a.pasteIntoReceive()
-						}).Style(styleActionCard, s.PaddingY(12), s.PaddingX(16)).Children(func() {
-							ui.Icon(iconPaste).Style(s.Width(16), s.Height(16), s.TextColor(colorMuted))
-							ui.Text("Paste").Style(s.Font(fontDisplay), s.FontSize(14), s.FontWeight(s.Semibold))
-						})
-						ui.ButtonBase().OnClick(func() {
-							a.startReceive()
-						}).Style(styleActionCardPrimary, s.Grow(1), s.PaddingY(12), s.Justify(s.Center)).Children(func() {
-							ui.Icon(iconReceive).Style(s.Width(18), s.Height(18))
+						actionCardButton(false, iconPaste, "Paste", a.pasteIntoReceive, s.PaddingY(12), s.PaddingX(16))
+						ui.ButtonBase().OnClick(a.startReceive).Style(styleActionCardPrimary, s.Grow(1), s.PaddingY(12), s.Justify(s.Center)).Children(func() {
+							ui.Show(func() bool { return a.receiving.Get() }, func() {
+								ui.Spinner().Style(s.TextColor(colorAccentInk), s.FontSize(16))
+							}, func() {
+								ui.Icon(iconReceive).Style(s.Width(18), s.Height(18))
+							})
 							ui.Text(func() string {
 								if a.receiving.Get() {
 									return "Connecting..."
@@ -98,18 +91,19 @@ func (a *App) viewReceive() {
 					}
 					return dir
 				}).Style(styleMonoDim, s.Grow(1), s.SingleLine(true))
-				ui.ButtonBase().OnClick(func() {
-					a.pickOutputDir()
-				}).Style(styleGhostIconBtn, s.NoShrink(true)).Children(func() {
-					ui.Text("Change").Style(s.Font(fontDisplay), s.FontSize(12), s.TextColor(colorInk))
+				ghostTextButton("Open", s.Of(s.Font(fontDisplay), s.FontSize(12), s.TextColor(colorInk)), func() {
+					if dir := a.cfgOutputDir.Peek(); dir != "" {
+						a.openPath(dir)
+					}
 				})
+				ghostTextButton("Change", s.Of(s.Font(fontDisplay), s.FontSize(12), s.TextColor(colorMuted)), a.pickOutputDir)
 			})
 		})
 
 		ui.Show(func() bool {
 			return len(a.inbox.Get()) > 0 || len(a.transfers.Get()) > 0
 		}, func() {
-			ui.Column().Style(s.Width(sideColWidth), s.Height(s.Fill), s.Gap(12), s.NoShrink(true)).Children(func() {
+			bentoSideColumn(func() {
 				ui.Show(func() bool { return len(a.inbox.Get()) > 0 }, func() {
 					ui.Show(func() bool { return len(a.transfers.Get()) > 0 }, func() {
 						ui.Box().Style(s.Width(s.Fill), s.Height(148), s.NoShrink(true)).Children(func() {

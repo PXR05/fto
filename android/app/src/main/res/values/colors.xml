@@ -1,0 +1,6 @@
+<resources>
+    <color name="fto_bg">#050507</color>
+    <color name="fto_surface">#0b0c0f</color>
+    <color name="fto_ink">#ecebe6</color>
+    <color name="fto_accent">#d9ff4d</color>
+</resources>

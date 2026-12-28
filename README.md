@@ -1,45 +1,38 @@
 <p>
-  <img src="./docs/favicon.svg" width="48" height="48" alt="fto logo" />
+  <img src="./docs/favicon.svg" width="48" height="48" alt="FTO logo" />
 </p>
 
-# fto
+# FTO
 
-Direct peer-to-peer file transfer in Go. Sends files over QUIC and TLS 1.3 with ephemeral Ed25519 fingerprint pinning, background daemon & LAN/WAN peer auto-discovery, NAT-PMP/UPnP port mapping, ICE/STUN hole punching, and default 1-step signaling (`https://signal.fto.pxr0.dev`). No file relay server is required.
+Direct peer-to-peer file transfer written in Go. FTO sends files over QUIC and TLS 1.3 with ephemeral Ed25519 fingerprint pinning, so your transfers go straight between devices without a relay server. It handles LAN and WAN peer discovery through a background daemon, tries NAT-PMP/UPnP port mapping first, and falls back to ICE/STUN hole punching with 1-step signaling through `https://signal.fto.pxr0.dev`.
 
-[Site](https://fto.pxr0.dev)
+[Site](https://fto.pxr0.dev) · [Desktop README](./desktop/README.md) · [Android README](./android/README.md)
+
+## Clients
+
+FTO runs from the same Go core across three clients. The `fto` binary gives you a terminal UI, scriptable CLI commands, and a background daemon. For a windowed interface on Windows, macOS, and Linux, use `fto-ui` ([Desktop README](./desktop/README.md)). On mobile, the Android app packages the Go core with Jetpack Compose ([Android README](./android/README.md)).
 
 ## Install
 
-Download an installer or standalone binary from [Releases](https://github.com/PXR05/fto/releases) (`amd64` / `arm64`). All platform installers bundle both **`fto`** (CLI/TUI) and **`fto-ui`** (native desktop GUI):
+Grab an installer, APK, or standalone binary from [Releases](https://github.com/PXR05/fto/releases) (`amd64` and `arm64`). Desktop installers bundle both `fto` and `fto-ui`, while standalone binaries keep them separate.
 
-- **Windows:** `fto-windows-<arch>-setup.exe` (installs `fto.exe` + `fto-ui.exe`, adds to `PATH`, creates Start Menu shortcut)
-- **macOS:** `fto-darwin-<arch>.pkg` (installs `fto` + `fto-ui` to `/usr/local/bin`, `FTO.app` to `/Applications`, and `/etc/paths.d/fto`)
-- **Linux:** `fto-linux-<arch>.deb`, `fto-linux-<arch>.rpm` (installs `/usr/bin/fto`, `/usr/bin/fto-ui`, and desktop entry), or `fto-linux-<arch>.AppImage`
-- **Standalone binaries (separate):** `fto-<os>-<arch>` (CLI/TUI) and `fto-ui-<os>-<arch>` (Desktop GUI) (`.exe` on Windows)
+- Windows `fto-windows-<arch>-setup.exe` installs `fto.exe` and `fto-ui.exe`, adds them to `PATH`, and creates a Start Menu shortcut.
+- macOS `fto-darwin-<arch>.pkg` installs `fto` and `fto-ui` to `/usr/local/bin`, `FTO.app` to `/Applications`, and `/etc/paths.d/fto`.
+- Linux `fto-linux-<arch>.deb` and `fto-linux-<arch>.rpm` install `/usr/bin/fto`, `/usr/bin/fto-ui`, and a desktop entry. A portable `fto-linux-<arch>.AppImage` is also included.
+- Android `fto-android-universal.apk` runs on Android 8.0 (API 26) and newer, bundling `arm64-v8a`, `armeabi-v7a`, and `x86_64`.
+- Standalone binaries are published as `fto-<os>-<arch>` for the CLI/TUI and `fto-ui-<os>-<arch>` for the desktop GUI (`.exe` on Windows).
 
-Or build from source:
+To build the CLI/TUI from source, run:
 
 ```bash
-# CLI / TUI
 go build -o fto .
-
-# Desktop GUI
-cd desktop && mygo build
-
-# Or plain Go build (Windows example)
-go build -ldflags="-H windowsgui -s -w" -o fto-ui.exe ./desktop
 ```
+
+Desktop and Android build steps live in [`desktop/README.md`](./desktop/README.md) and [`android/README.md`](./android/README.md).
 
 ## Update
 
-Update the CLI binary in place from the latest GitHub release:
-
-```bash
-fto update
-fto update --check
-```
-
-In the TUI menu, press `u` when an update is available.
+You can update the CLI binary in place from the latest GitHub release with `fto update`, or check first with `fto update --check`. Inside the TUI menu, press `u` when a new version shows up. On Android, open Settings and tap Check update to download and install the latest APK directly.
 
 ## Usage
 
@@ -53,25 +46,17 @@ fto receive --yes fto:...        # Receive via offer ticket
 fto signal --addr :3000          # Optional signaling-only server
 ```
 
-Common flags: `--stun`, `--turn`, `--signal`, `--no-signal`, `--chunk-size`, `--output`, `--compress`, `--no-upnp`, `--no-lan`, `--force-ice`.
+Common flags include `--stun`, `--turn`, `--signal`, `--no-signal`, `--chunk-size`, `--output`, `--compress`, `--no-upnp`, `--no-lan`, and `--force-ice`.
 
 ## Signaling
 
-By default, `fto` uses `https://signal.fto.pxr0.dev` to enable 1-step codes over the internet. It runs on Cloudflare Workers SQLite Durable Objects with Hibernatable WebSockets for instant answer and connect pushes.
+By default, FTO talks to `https://signal.fto.pxr0.dev` so short codes work over the internet in one step. That service runs on Cloudflare Workers SQLite Durable Objects with Hibernatable WebSockets for quick answer and connect pushes.
 
-- Override with `--signal <url>` or `FTO_SIGNAL_URL=<url>`
-- Disable with `--no-signal` or `FTO_SIGNAL_URL=off`
-- One-off `fto send` waits ~2s before opening `/sessions/{code}/ws`, so LAN/UPnP transfers make zero signaling wait requests.
-- If the signaling server is unreachable, `fto` automatically falls back to LAN discovery and manual `fto:...` / `fta:...` tickets.
-- Self-host with `fto signal --addr :3000` or deploy the Cloudflare Worker in [`worker/`](./worker).
+You can point it elsewhere with `--signal <url>` or `FTO_SIGNAL_URL=<url>`, or turn it off with `--no-signal` or `FTO_SIGNAL_URL=off`. A one-off `fto send` waits about 2 seconds before opening `/sessions/{code}/ws`, so transfers over LAN or UPnP never hit the signaling server. When signaling is unreachable, FTO falls back to LAN discovery and manual `fto:...` / `fta:...` tickets. If you want to self-host it, run `fto signal --addr :3000` or deploy the Worker in [`worker/`](./worker).
 
 ## Background Daemon & Auto-Discovery
 
-Run `fto` in the background to automatically discover other `fto` instances through a pluggable discovery layer (`LAN`, `Direct`, `Signal`):
-
-- Makes **0** signaling requests when `peers.json` is empty.
-- Holds 1 Hibernatable WebSocket (`/v1/ws/{peer_id}`) when at least one peer is saved.
-- Queries WAN presence strictly on demand when running `fto peers`, opening the TUI Peers screen, or running `fto send --to <peer>`.
+Running the background daemon lets FTO find other instances over LAN, direct addresses, or signaling. When `peers.json` is empty it makes zero signaling requests. Once you save at least one peer, it holds a single Hibernatable WebSocket (`/v1/ws/{peer_id}`) and only checks WAN presence when you run `fto peers`, open the Peers screen, or send with `fto send --to <peer>`.
 
 ```bash
 fto daemon start                 # Start background daemon (or: fto daemon install for login autostart)

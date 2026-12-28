@@ -121,8 +121,19 @@ func (e *Engine) Stop() error {
 	return e.daemon.Close()
 }
 
+func (e *Engine) ReloadConfig(cfg config.DaemonConfig) error {
+	if err := e.daemon.ReloadConfig(cfg); err != nil {
+		return err
+	}
+	e.cfg = e.daemon.Config()
+	return nil
+}
+
 func (e *Engine) Daemon() *daemon.Daemon {
 	return e.daemon
+}
+func (e *Engine) SetFileSinkProvider(fn func() transfer.FileSink) {
+	e.daemon.SetFileSinkProvider(fn)
 }
 
 func (e *Engine) Status() StatusSnapshot {
@@ -255,7 +266,7 @@ func (e *Engine) JoinOneOff(ctx context.Context, codeOrTicket string, approve tr
 		<-done
 	}()
 
-	res, err := transfer.NewReceiver(tcfg, approve, rep).Receive(rxCtx, sess, tok)
+	res, err := transfer.NewReceiver(tcfg, approve, rep).WithFileSink(e.daemon.FileSink()).Receive(rxCtx, sess, tok)
 	if err != nil {
 		return nil, err
 	}

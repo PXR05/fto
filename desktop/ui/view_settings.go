@@ -11,34 +11,23 @@ import (
 )
 
 func (a *App) viewSettings() {
-	ui.Row().Style(
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Gap(12),
-	).Children(func() {
+	bentoPage(func() {
 		ui.Column().Style(styleBentoTile, s.Grow(1), s.Height(s.Fill), s.Gap(16), ui.Animate(trMorphPrimary)).Children(func() {
 			ui.Text("General").Style(styleTileTitle)
 
 			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Gap(14)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					ui.Text("Device name").Style(styleLabel)
+				formField("Device name", func() {
 					ui.TextInput(a.cfgDeviceName).Placeholder("fto-device").Label("Device name").Style(s.Width(s.Fill))
 				})
 
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					ui.Text("Download folder").Style(styleLabel)
+				formField("Download folder", func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.TextInput(a.cfgOutputDir).Placeholder("~/Downloads/fto").Label("Output folder").Style(s.Grow(1), s.Font(fontMono), s.FontSize(12))
-						ui.ButtonBase().OnClick(func() {
-							a.pickOutputDir()
-						}).Style(styleSecondaryBtn).Children(func() {
-							ui.Icon(iconFolder).Style(s.Width(14), s.Height(14))
-						})
+						iconButton(iconFolder, 14, "", a.pickOutputDir, styleSecondaryBtn)
 					})
 				})
 
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					ui.Text("Accept policy").Style(styleLabel)
+				formField("Accept policy", func() {
 					ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 						a.policyTile(config.PolicyAsk, "Ask")
 						a.policyTile(config.PolicyTrusted, "Trusted")
@@ -46,21 +35,15 @@ func (a *App) viewSettings() {
 					})
 				})
 
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					ui.Text("Signaling URL").Style(styleLabel)
+				formField("Signaling URL", func() {
 					ui.TextInput(a.cfgSignalURL).Placeholder("https://...").Label("Signaling URL").Style(s.Width(s.Fill), s.Font(fontMono), s.FontSize(12))
 				})
 			})
 
-			ui.ButtonBase().OnClick(func() {
-				a.saveSettings()
-			}).Style(styleActionCardPrimary, s.Width(s.Fill), s.PaddingY(12), s.Justify(s.Center)).Children(func() {
-				ui.Icon(iconCheck).Style(s.Width(16), s.Height(16))
-				ui.Text("Save").Style(s.Font(fontDisplay), s.FontSize(14), s.FontWeight(s.Bold))
-			})
+			actionCardButton(true, iconCheck, "Save", a.saveSettings, s.Width(s.Fill), s.PaddingY(12), s.Justify(s.Center))
 		})
 
-		ui.Column().Style(s.Width(sideColWidth), s.Height(s.Fill), s.Gap(12), s.NoShrink(true)).Children(func() {
+		bentoSideColumn(func() {
 			ui.Column().Style(styleBentoTile, s.Width(s.Fill), s.Grow(1), s.Gap(12), ui.Animate(trMorphSecondary)).Children(func() {
 				ui.Text("Network").Style(styleTileTitle)
 
@@ -74,14 +57,36 @@ func (a *App) viewSettings() {
 
 			ui.Column().Style(styleBentoTile, s.Width(s.Fill), s.Padding(16), s.Gap(8), ui.Animate(trMorphTertiary)).Children(func() {
 				ui.Text("Runtime").Style(styleTileTitle)
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-					ui.Text("Mode").Style(styleLabel)
-					ui.Spacer()
+				runtimeRow("Signal", func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Box().Style(
+							s.Width(7),
+							s.Height(7),
+							s.Radius(999),
+							s.Background(func() s.Color {
+								if a.status.Get().SignalWSConnected {
+									return colorGood
+								}
+								return colorDim
+							}),
+						)
+						ui.Text(func() string {
+							if a.status.Get().SignalWSConnected {
+								return "Connected"
+							}
+							return "Offline"
+						}).Style(s.Font(fontMono), s.FontSize(11), s.LetterSpacing(-0.4), s.TextColor(func() s.Color {
+							if a.status.Get().SignalWSConnected {
+								return colorGood
+							}
+							return colorDim
+						}))
+					})
+				})
+				runtimeRow("Mode", func() {
 					ui.Text(a.backendMode.Get).Style(styleMonoDim)
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-					ui.Text("Short ID").Style(styleLabel)
-					ui.Spacer()
+				runtimeRow("Short ID", func() {
 					ui.Text(func() string {
 						if id := a.status.Get().ShortID; id != "" {
 							return id
@@ -91,6 +96,14 @@ func (a *App) viewSettings() {
 				})
 			})
 		})
+	})
+}
+
+func runtimeRow(label string, value func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+		ui.Text(label).Style(styleLabel)
+		ui.Spacer()
+		value()
 	})
 }
 
@@ -105,12 +118,7 @@ func (a *App) policyTile(val, label string) {
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Cursor(s.CursorPointer),
-		s.Background(func() s.Color {
-			if a.cfgPolicy.Get() == val {
-				return colorSurface2
-			}
-			return colorSurface2
-		}),
+		s.Background(colorSurface2),
 		s.BorderColor(func() s.Color {
 			if a.cfgPolicy.Get() == val {
 				return colorLineStrong

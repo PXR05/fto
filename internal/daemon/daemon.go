@@ -60,12 +60,17 @@ type Daemon struct {
 	events *EventBus
 
 	mu               sync.Mutex
+	fileSinkProvider func() transfer.FileSink
 	inbox            map[string]*pendingInbox
 	activeTransfers  map[string]context.CancelFunc
 	transferSeq      atomic.Uint64
 	signalConnected  atomic.Bool
 	peerStoreChanged chan struct{}
 	startedAt        time.Time
+	parentCtx        context.Context
+	netCancel        context.CancelFunc
+	sigCancel        context.CancelFunc
+	sigDone          chan struct{}
 	stopOnce         sync.Once
 	stopCh           chan struct{}
 	cancel           context.CancelFunc
@@ -103,6 +108,7 @@ func New(configDir string, cfg config.DaemonConfig) (*Daemon, error) {
 
 func (d *Daemon) Start(parentCtx context.Context) error {
 	ctx, cancel := context.WithCancel(parentCtx)
+	d.parentCtx = ctx
 	d.cancel = cancel
 	d.startedAt = time.Now().UTC()
 
@@ -140,49 +146,9 @@ func (d *Daemon) Start(parentCtx context.Context) error {
 		}()
 	}
 
-	var providers []discovery.Provider
-	if d.cfg.EnableLAN {
-		d.lan = discovery.NewLANDiscovery(discovery.LANDiscoveryOptions{
-			Port:         d.cfg.LANDiscoveryPort,
-			Identity:     d.identity,
-			DeviceName:   d.cfg.DeviceName,
-			QUICPort:     quicPort,
-			Discoverable: d.cfg.Discoverable,
-			OnPeerSeen: func(info discovery.PeerInfo) {
-				if _, ok := d.store.GetByFingerprint(info.Fingerprint); ok {
-					_ = d.store.UpdateLastSeen(info.Fingerprint, info.Addrs, info.LastSeen)
-				}
-				d.publishPeersUpdated()
-			},
-		})
-		if err := d.lan.Start(ctx); err != nil {
-			d.lan = nil
-		} else {
-			providers = append(providers, d.lan)
-		}
-	}
-	if d.lan != nil {
-		direct := discovery.NewDirectProvider(discovery.DirectProviderOptions{
-			Store: d.store,
-			LAN:   d.lan,
-		})
-		_ = direct.Start(ctx)
-		providers = append(providers, direct)
-	}
-	if d.cfg.SignalURL != "" {
-		sigProv := discovery.NewSignalProvider(discovery.SignalProviderOptions{
-			SignalURL: d.cfg.SignalURL,
-			OnPeerOnline: func(info discovery.PeerInfo) {
-				if _, ok := d.store.GetByFingerprint(info.Fingerprint); ok {
-					_ = d.store.UpdateLastSeen(info.Fingerprint, info.Addrs, info.LastSeen)
-				}
-				d.publishPeersUpdated()
-			},
-		})
-		_ = sigProv.Start(ctx)
-		providers = append(providers, sigProv)
-	}
-	d.registry = discovery.NewRegistry(providers...)
+	d.mu.Lock()
+	d.startDiscoveryLocked(ctx, quicPort)
+	d.mu.Unlock()
 
 	ipcLn, ipcInfo, err := startIPCServer(d.configDir, d.ipcHandler())
 	if err != nil {
@@ -195,12 +161,196 @@ func (d *Daemon) Start(parentCtx context.Context) error {
 	d.wg.Add(1)
 	go d.acceptLoop(ctx)
 
-	if d.cfg.SignalURL != "" {
-		d.wg.Add(1)
-		go d.signalPeerLoop(ctx)
+	d.mu.Lock()
+	d.startSignalLoopLocked(ctx)
+	d.mu.Unlock()
+
+	d.publishStatus()
+	return nil
+}
+
+func (d *Daemon) startDiscoveryLocked(parent context.Context, quicPort int) {
+	netCtx, netCancel := context.WithCancel(parent)
+	d.netCancel = netCancel
+	cfg := d.cfg
+
+	var providers []discovery.Provider
+	if cfg.EnableLAN {
+		d.lan = discovery.NewLANDiscovery(discovery.LANDiscoveryOptions{
+			Port:         cfg.LANDiscoveryPort,
+			Identity:     d.identity,
+			DeviceName:   cfg.DeviceName,
+			QUICPort:     quicPort,
+			Discoverable: cfg.Discoverable,
+			OnPeerSeen: func(info discovery.PeerInfo) {
+				if _, ok := d.store.GetByFingerprint(info.Fingerprint); ok {
+					_ = d.store.UpdateLastSeen(info.Fingerprint, info.Addrs, info.LastSeen)
+				}
+				d.publishPeersUpdated()
+			},
+		})
+		if err := d.lan.Start(netCtx); err != nil {
+			d.lan = nil
+		} else {
+			providers = append(providers, d.lan)
+		}
+	} else {
+		d.lan = nil
+	}
+	if d.lan != nil {
+		direct := discovery.NewDirectProvider(discovery.DirectProviderOptions{
+			Store: d.store,
+			LAN:   d.lan,
+		})
+		_ = direct.Start(netCtx)
+		providers = append(providers, direct)
+	}
+	if cfg.SignalURL != "" {
+		sigProv := discovery.NewSignalProvider(discovery.SignalProviderOptions{
+			SignalURL: cfg.SignalURL,
+			OnPeerOnline: func(info discovery.PeerInfo) {
+				if _, ok := d.store.GetByFingerprint(info.Fingerprint); ok {
+					_ = d.store.UpdateLastSeen(info.Fingerprint, info.Addrs, info.LastSeen)
+				}
+				d.publishPeersUpdated()
+			},
+		})
+		_ = sigProv.Start(netCtx)
+		providers = append(providers, sigProv)
+	}
+	d.registry = discovery.NewRegistry(providers...)
+}
+
+func (d *Daemon) startSignalLoopLocked(parent context.Context) {
+	if d.cfg.SignalURL == "" {
+		d.sigCancel = nil
+		d.sigDone = nil
+		d.signalConnected.Store(false)
+		return
+	}
+	sigCtx, sigCancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	d.sigCancel = sigCancel
+	d.sigDone = done
+	d.wg.Add(1)
+	go func() {
+		defer close(done)
+		d.signalPeerLoop(sigCtx)
+	}()
+}
+
+func (d *Daemon) ReloadConfig(newCfg config.DaemonConfig) error {
+	newCfg = newCfg.WithDefaults()
+	if err := config.SaveDaemonConfig(d.configDir, newCfg); err != nil {
+		return err
+	}
+
+	d.mu.Lock()
+	oldCfg := d.cfg
+	d.cfg = newCfg
+	parent := d.parentCtx
+	var quicPort int
+	if d.udpConn != nil {
+		if ua, ok := d.udpConn.LocalAddr().(*net.UDPAddr); ok {
+			quicPort = ua.Port
+		}
+	}
+
+	discoveryChanged := oldCfg.DeviceName != newCfg.DeviceName ||
+		oldCfg.Discoverable != newCfg.Discoverable ||
+		oldCfg.EnableLAN != newCfg.EnableLAN ||
+		oldCfg.LANDiscoveryPort != newCfg.LANDiscoveryPort ||
+		oldCfg.SignalURL != newCfg.SignalURL
+	signalChanged := oldCfg.SignalURL != newCfg.SignalURL ||
+		oldCfg.DeviceName != newCfg.DeviceName
+
+	var oldNetCancel context.CancelFunc
+	var oldRegistry *discovery.Registry
+	var oldLan *discovery.LANDiscovery
+	if discoveryChanged && parent != nil {
+		oldNetCancel = d.netCancel
+		oldRegistry = d.registry
+		oldLan = d.lan
+		d.netCancel = nil
+		d.registry = nil
+		d.lan = nil
+	}
+
+	var oldSigCancel context.CancelFunc
+	var oldSigDone chan struct{}
+	if signalChanged && parent != nil {
+		oldSigCancel = d.sigCancel
+		oldSigDone = d.sigDone
+		d.sigCancel = nil
+		d.sigDone = nil
+	}
+
+	var leaseToUnmap *nat.Lease
+	var unmapMapper nat.PortMapper
+	needMap := false
+	if oldCfg.EnableNATMap != newCfg.EnableNATMap {
+		if newCfg.EnableNATMap {
+			if d.mapper == nil {
+				d.mapper = nat.DefaultMapper()
+			}
+			needMap = parent != nil && quicPort > 0 && d.mapper != nil
+		} else {
+			leaseToUnmap = d.natLease
+			unmapMapper = d.mapper
+			d.natLease = nil
+		}
+	}
+	d.mu.Unlock()
+
+	if oldNetCancel != nil {
+		oldNetCancel()
+	}
+	if oldRegistry != nil {
+		_ = oldRegistry.Close()
+	} else if oldLan != nil {
+		_ = oldLan.Close()
+	}
+	if oldSigCancel != nil {
+		oldSigCancel()
+		if oldSigDone != nil {
+			select {
+			case <-oldSigDone:
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+	if leaseToUnmap != nil && unmapMapper != nil {
+		go func() {
+			unmapCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = unmapMapper.Unmap(unmapCtx, leaseToUnmap)
+		}()
+	}
+	if needMap {
+		go func() {
+			mapCtx, cancel := context.WithTimeout(parent, config.DefaultNATMapTimeout)
+			defer cancel()
+			if lease, err := d.mapper.Map(mapCtx, "udp", uint16(quicPort), 10*time.Minute); err == nil {
+				d.mu.Lock()
+				d.natLease = lease
+				d.mu.Unlock()
+			}
+		}()
+	}
+
+	if parent != nil && parent.Err() == nil {
+		d.mu.Lock()
+		if discoveryChanged {
+			d.startDiscoveryLocked(parent, quicPort)
+		}
+		if signalChanged {
+			d.startSignalLoopLocked(parent)
+		}
+		d.mu.Unlock()
 	}
 
 	d.publishStatus()
+	d.publishPeersUpdated()
 	return nil
 }
 
@@ -221,11 +371,27 @@ func (d *Daemon) Identity() *crypto.Identity {
 }
 
 func (d *Daemon) Config() config.DaemonConfig {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	return d.cfg
 }
 
 func (d *Daemon) Mapper() nat.PortMapper {
 	return d.mapper
+}
+func (d *Daemon) SetFileSinkProvider(fn func() transfer.FileSink) {
+	d.mu.Lock()
+	d.fileSinkProvider = fn
+	d.mu.Unlock()
+}
+func (d *Daemon) FileSink() transfer.FileSink {
+	d.mu.Lock()
+	fn := d.fileSinkProvider
+	d.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn()
 }
 
 func (d *Daemon) Subscribe() (<-chan Event, func()) {
@@ -634,7 +800,7 @@ func (d *Daemon) receiveFromPeer(ctx context.Context, peer peers.Peer, sess tran
 		}
 	}
 
-	_, _ = transfer.NewReceiver(tcfg, approve, rep).Receive(txCtx, sess, expectedToken)
+	_, _ = transfer.NewReceiver(tcfg, approve, rep).WithFileSink(d.FileSink()).Receive(txCtx, sess, expectedToken)
 }
 
 func (d *Daemon) notifyPeerStoreChanged() {
@@ -861,8 +1027,9 @@ func (d *Daemon) mergedPeers() []PeerView {
 				existing.Online = true
 				existing.Source = live.Source
 				existing.LastSeen = live.LastSeen
-				if live.Name != "" {
+				if live.Name != "" && live.Name != existing.Name {
 					existing.Name = live.Name
+					_ = d.store.UpdateName(live.ID, live.Name)
 				}
 				existing.Addrs = mergeStrings(live.Addrs, existing.Addrs)
 				byID[live.ID] = existing
@@ -981,11 +1148,33 @@ func (d *Daemon) connectPeer(ctx context.Context, peer peers.Peer, compress bool
 	return nil, "", nil, fmt.Errorf("could not reach peer %q directly and no signaling server is configured", peer.Name)
 }
 
+func (d *Daemon) resolveSavedPeer(idOrName string) (peers.Peer, bool) {
+	if p, ok := d.store.Get(idOrName); ok {
+		return p, true
+	}
+	q := strings.TrimSpace(idOrName)
+	if q == "" {
+		return peers.Peer{}, false
+	}
+	for _, pv := range d.mergedPeers() {
+		if pv.ID == q || pv.Fingerprint == q || strings.EqualFold(pv.Name, q) {
+			if p, ok := d.store.Get(pv.ID); ok {
+				if pv.Name != "" && pv.Name != p.Name {
+					p.Name = pv.Name
+					_ = d.store.UpdateName(p.ID, pv.Name)
+				}
+				return p, true
+			}
+		}
+	}
+	return peers.Peer{}, false
+}
+
 func (d *Daemon) SendToPeer(ctx context.Context, req SendRequest) (*SendResponse, error) {
 	if len(req.Paths) == 0 {
 		return nil, errors.New("no files specified")
 	}
-	peer, ok := d.store.Get(req.To)
+	peer, ok := d.resolveSavedPeer(req.To)
 	if !ok {
 		return nil, fmt.Errorf("peer %q not found in saved peers (trust or add it first)", req.To)
 	}
@@ -1026,7 +1215,7 @@ func (d *Daemon) SendSourcesToPeer(ctx context.Context, to string, sources []tra
 	if len(sources) == 0 {
 		return nil, errors.New("no sources specified")
 	}
-	peer, ok := d.store.Get(to)
+	peer, ok := d.resolveSavedPeer(to)
 	if !ok {
 		return nil, fmt.Errorf("peer %q not found in saved peers (trust or add it first)", to)
 	}
@@ -1281,6 +1470,23 @@ func (d *Daemon) ipcHandler() http.Handler {
 
 		if err := d.RespondInbox(id, action == "accept", body.DestDir); err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("/config/reload", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var cfg config.DaemonConfig
+		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := d.ReloadConfig(cfg); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

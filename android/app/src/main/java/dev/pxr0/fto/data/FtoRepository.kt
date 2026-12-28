@@ -1,0 +1,517 @@
+package dev.pxr0.fto.data
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import dev.pxr0.fto.service.FtoTransferService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import mobile.Engine
+import mobile.EventListener
+import mobile.Mobile
+import mobile.OneOffHostHandle
+import org.json.JSONObject
+import java.io.File
+class FtoRepository private constructor(private val context: Context) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val safBridge = SafBridge(context)
+    private var engine: Engine? = null
+    private var networkProvider: NetworkInfoProvider? = null
+    private var activeOneOffHandle: OneOffHostHandle? = null
+    private val _status = MutableStateFlow(EngineStatus())
+    val status: StateFlow<EngineStatus> = _status.asStateFlow()
+    private val _peers = MutableStateFlow<List<PeerItem>>(emptyList())
+    val peers: StateFlow<List<PeerItem>> = _peers.asStateFlow()
+    private val _inbox = MutableStateFlow<List<InboxItem>>(emptyList())
+    val inbox: StateFlow<List<InboxItem>> = _inbox.asStateFlow()
+    private val _transfers = MutableStateFlow<Map<String, TransferProgress>>(emptyMap())
+    val transfers: StateFlow<Map<String, TransferProgress>> = _transfers.asStateFlow()
+    private val _selectedFiles = MutableStateFlow<List<SelectedFile>>(emptyList())
+    val selectedFiles: StateFlow<List<SelectedFile>> = _selectedFiles.asStateFlow()
+    private val _oneOffSession = MutableStateFlow<OneOffSessionState?>(null)
+    val oneOffSession: StateFlow<OneOffSessionState?> = _oneOffSession.asStateFlow()
+    private val _oneOffLoading = MutableStateFlow(false)
+    val oneOffLoading: StateFlow<Boolean> = _oneOffLoading.asStateFlow()
+    private val _isRefreshingPeers = MutableStateFlow(false)
+    val isRefreshingPeers: StateFlow<Boolean> = _isRefreshingPeers.asStateFlow()
+    private val _sendingToPeer = MutableStateFlow(false)
+    val sendingToPeer: StateFlow<Boolean> = _sendingToPeer.asStateFlow()
+    private val _joiningOneOff = MutableStateFlow(false)
+    val joiningOneOff: StateFlow<Boolean> = _joiningOneOff.asStateFlow()
+    @Volatile
+    private var oneOffGen: Long = 0L
+    private val _settings = MutableStateFlow(DaemonSettings())
+    val settings: StateFlow<DaemonSettings> = _settings.asStateFlow()
+    private val _pairTicket = MutableStateFlow("")
+    val pairTicket: StateFlow<String> = _pairTicket.asStateFlow()
+    private val _notice = MutableStateFlow<String?>(null)
+    val notice: StateFlow<String?> = _notice.asStateFlow()
+    private val _requestedTab = MutableStateFlow<Int?>(null)
+    val requestedTab: StateFlow<Int?> = _requestedTab.asStateFlow()
+    @Volatile
+    private var started = false
+    fun ensureStarted() {
+        if (started) return
+        synchronized(this) {
+            if (started) return
+            started = true
+        }
+        scope.launch {
+            startEngineInternal()
+        }
+    }
+    private fun startEngineInternal() {
+        try {
+            val configDir = File(context.filesDir, "fto").apply { mkdirs() }
+            val stagingDir = File(context.cacheDir, "fto-staging").apply { mkdirs() }
+            val defaultConfig = JSONObject().apply {
+                put("device_name", Build.MODEL.ifBlank { "android" })
+                put("birthday_sockets", 64)
+            }.toString()
+            val listener = EventListener { payloadJSON -> handleEvent(payloadJSON) }
+            val eng = Mobile.newEngine(
+                configDir.absolutePath,
+                stagingDir.absolutePath,
+                if (File(configDir, "config.json").exists()) "" else defaultConfig,
+                listener
+            )
+            eng.setFileSinkProvider(safBridge.createFileSinkProvider())
+            engine = eng
+            val net = NetworkInfoProvider(context) { json ->
+                runCatching { eng.setLocalInterfaces(json) }
+            }
+            networkProvider = net
+            net.start()
+            eng.start()
+            refreshSnapshot(eng)
+        } catch (t: Throwable) {
+            _notice.value = "Engine start failed: ${t.message}"
+        }
+    }
+    private fun refreshSnapshot(eng: Engine) {
+        _status.value = FtoJson.parseStatus(eng.statusJSON())
+        _peers.value = FtoJson.parsePeers(eng.peersJSON())
+        _inbox.value = FtoJson.parseInbox(eng.inboxJSON())
+        runCatching { eng.loadConfigJSON() }.onSuccess {
+            _settings.value = FtoJson.parseSettings(it)
+        }
+        runCatching { eng.pairTicket() }.onSuccess {
+            _pairTicket.value = it
+        }
+    }
+    private fun handleEvent(payloadJSON: String) {
+        runCatching {
+            val env = JSONObject(payloadJSON)
+            val type = env.optString("type")
+            val data = env.optJSONObject("data") ?: return
+            when (type) {
+                "transfer_progress" -> {
+                    var tp = FtoJson.parseTransferProgress(data)
+                    if (tp.state == "completed" && tp.direction == "receive" && tp.savedPath.isNotEmpty()) {
+                        val f = File(tp.savedPath)
+                        if (f.isDirectory && f.absolutePath.startsWith(context.cacheDir.absolutePath)) {
+                            val published = safBridge.publishStagedArchive(f)
+                            tp = tp.copy(savedPath = published)
+                        }
+                    }
+                    _transfers.update { it + (tp.id to tp) }
+                    if (tp.state == "transferring" || tp.state == "verifying" || tp.state == "completed") {
+                        if (tp.direction == "send" && _sendingToPeer.value) {
+                            _sendingToPeer.value = false
+                        }
+                        if (tp.direction == "receive" && _joiningOneOff.value) {
+                            _joiningOneOff.value = false
+                        }
+                    }
+                    if (tp.isActive) {
+                        FtoTransferService.ensureRunning(context)
+                    }
+                }
+                "inbox_updated" -> {
+                    val items = FtoJson.parseInbox(data.optJSONArray("items")?.toString().orEmpty())
+                    _inbox.value = items
+                    if (items.isNotEmpty()) {
+                        FtoTransferService.ensureRunning(context)
+                    }
+                }
+                "peers_updated" -> {
+                    val list = FtoJson.parsePeers(data.optJSONArray("peers")?.toString().orEmpty())
+                    _peers.value = list
+                    engine?.let { _status.value = FtoJson.parseStatus(it.statusJSON()) }
+                }
+                "daemon_status" -> {
+                    _status.value = FtoJson.parseStatus(data.toString())
+                }
+                "error" -> {
+                    val msg = data.optString("message")
+                    if (msg.isNotEmpty()) _notice.value = msg
+                }
+            }
+        }
+    }
+    fun addDocumentUris(uris: List<Uri>, switchToSend: Boolean = false) {
+        scope.launch {
+            val resolved = safBridge.resolveDocumentUris(uris)
+            _selectedFiles.update { existing ->
+                val seen = existing.map { it.uri }.toHashSet()
+                existing + resolved.filter { seen.add(it.uri) }
+            }
+            if (switchToSend) {
+                _requestedTab.value = 0
+            }
+        }
+    }
+    fun addTreeUri(treeUri: Uri) {
+        scope.launch {
+            val resolved = safBridge.resolveTreeUri(treeUri)
+            if (resolved.isEmpty()) {
+                _notice.value = "Selected folder is empty"
+                return@launch
+            }
+            _selectedFiles.update { it + resolved }
+        }
+    }
+    fun removeSelectedFile(uri: Uri) {
+        _selectedFiles.update { list -> list.filterNot { it.uri == uri } }
+    }
+    fun removeSelectedFolder(folderName: String) {
+        _selectedFiles.update { list -> list.filterNot { it.folderName == folderName } }
+    }
+    fun clearSelectedFiles() {
+        _selectedFiles.value = emptyList()
+    }
+    fun consumeRequestedTab() {
+        _requestedTab.value = null
+    }
+    fun clearNotice() {
+        _notice.value = null
+    }
+    fun sendToPeer(peerIdOrName: String, compress: Boolean) {
+        val eng = engine ?: return
+        val files = _selectedFiles.value
+        if (files.isEmpty()) {
+            _notice.value = "Select files first"
+            return
+        }
+        if (_sendingToPeer.value) return
+        _sendingToPeer.value = true
+        FtoTransferService.ensureRunning(context)
+        scope.launch {
+            try {
+                val batch = safBridge.buildTransferBatch(files)
+                eng.sendBatch(peerIdOrName, batch, compress)
+                _notice.value = "Sent to $peerIdOrName"
+            } catch (t: Throwable) {
+                _notice.value = t.message ?: "Send failed"
+            } finally {
+                _sendingToPeer.value = false
+            }
+        }
+    }
+    fun startOneOffHost(compress: Boolean) {
+        val eng = engine ?: return
+        val files = _selectedFiles.value
+        if (files.isEmpty()) {
+            _notice.value = "Select files first"
+            return
+        }
+        val gen = ++oneOffGen
+        _oneOffLoading.value = true
+        _oneOffSession.value = null
+        FtoTransferService.ensureRunning(context)
+        scope.launch {
+            try {
+                activeOneOffHandle?.let { runCatching { it.close() } }
+                val batch = safBridge.buildTransferBatch(files)
+                val handle = eng.hostOneOffBatch(batch, compress)
+                if (oneOffGen != gen) {
+                    runCatching { handle.close() }
+                    return@launch
+                }
+                activeOneOffHandle = handle
+                val qrBytes = Mobile.encodeCompactQRPayload(handle.ticket)
+                if (oneOffGen != gen) {
+                    runCatching { handle.close() }
+                    return@launch
+                }
+                _oneOffLoading.value = false
+                _oneOffSession.value = OneOffSessionState(
+                    transferId = handle.transferID,
+                    code = handle.code,
+                    ticket = handle.ticket,
+                    qrPayload = qrBytes
+                )
+                try {
+                    handle.awaitCompletion()
+                    _notice.value = "Transfer complete"
+                } catch (t: Throwable) {
+                    if (_oneOffSession.value?.transferId == handle.transferID) {
+                        _notice.value = t.message ?: "Transfer ended"
+                    }
+                } finally {
+                    if (activeOneOffHandle === handle) {
+                        activeOneOffHandle = null
+                        _oneOffSession.value = null
+                    }
+                }
+            } catch (t: Throwable) {
+                _notice.value = t.message ?: "Failed to host transfer"
+            }
+        }
+    }
+    fun cancelOneOffHost() {
+        oneOffGen++
+        val handle = activeOneOffHandle
+        activeOneOffHandle = null
+        _oneOffLoading.value = false
+        _oneOffSession.value = null
+        scope.launch {
+            runCatching { handle?.close() }
+        }
+    }
+    fun joinOneOff(codeOrTicket: String) {
+        val eng = engine ?: return
+        val trimmed = codeOrTicket.trim()
+        if (trimmed.isEmpty()) return
+        if (_joiningOneOff.value) return
+        _joiningOneOff.value = true
+        FtoTransferService.ensureRunning(context)
+        scope.launch {
+            try {
+                val raw = eng.joinOneOff(trimmed)
+                val obj = JSONObject(raw)
+                val saved = obj.optString("saved_path")
+                val name = obj.optString("name")
+                val f = File(saved)
+                val display = if (f.isDirectory && f.absolutePath.startsWith(context.cacheDir.absolutePath)) {
+                    safBridge.publishStagedArchive(f)
+                } else {
+                    saved
+                }
+                _notice.value = "Saved $name to $display"
+            } catch (t: Throwable) {
+                _notice.value = t.message ?: "Receive failed"
+            } finally {
+                _joiningOneOff.value = false
+            }
+        }
+    }
+    fun respondInbox(id: String, accept: Boolean) {
+        val eng = engine ?: return
+        if (accept) FtoTransferService.ensureRunning(context)
+        scope.launch {
+            runCatching { eng.respondInbox(id, accept, "") }
+                .onFailure { _notice.value = it.message ?: "Failed to respond" }
+        }
+    }
+    fun cancelTransfer(transferId: String) {
+        val eng = engine ?: return
+        if (activeOneOffHandle?.transferID == transferId) {
+            cancelOneOffHost()
+        }
+        scope.launch {
+            runCatching { eng.cancelTransfer(transferId) }
+        }
+    }
+    fun refreshPeers() {
+        val eng = engine ?: return
+        if (_isRefreshingPeers.value) return
+        _isRefreshingPeers.value = true
+        scope.launch {
+            val startedAt = System.currentTimeMillis()
+            try {
+                networkProvider?.pushSnapshot()
+                _peers.value = FtoJson.parsePeers(eng.refreshPeersJSON())
+                _status.value = FtoJson.parseStatus(eng.statusJSON())
+                runCatching { eng.pairTicket() }.onSuccess { _pairTicket.value = it }
+                val elapsed = System.currentTimeMillis() - startedAt
+                if (elapsed < 350L) delay(350L - elapsed)
+            } finally {
+                _isRefreshingPeers.value = false
+            }
+        }
+    }
+    fun trustPeer(ticketOrId: String, name: String = "", autoAccept: Boolean = false) {
+        val eng = engine ?: return
+        scope.launch {
+            try {
+                eng.trustPeer(ticketOrId.trim(), name.trim(), autoAccept)
+                _peers.value = FtoJson.parsePeers(eng.peersJSON())
+                _notice.value = "Peer added"
+            } catch (t: Throwable) {
+                _notice.value = t.message ?: "Failed to add peer"
+            }
+        }
+    }
+    fun removePeer(idOrName: String) {
+        val eng = engine ?: return
+        scope.launch {
+            runCatching { eng.removePeer(idOrName) }
+                .onSuccess { _peers.value = FtoJson.parsePeers(eng.peersJSON()) }
+                .onFailure { _notice.value = it.message ?: "Remove peer failed" }
+        }
+    }
+    fun setAutoAccept(idOrName: String, enabled: Boolean) {
+        val eng = engine ?: return
+        scope.launch {
+            runCatching { eng.setAutoAccept(idOrName, enabled) }
+                .onSuccess { _peers.value = FtoJson.parsePeers(eng.peersJSON()) }
+                .onFailure { _notice.value = it.message ?: "Update failed" }
+        }
+    }
+    fun saveSettings(updated: DaemonSettings) {
+        val eng = engine ?: return
+        scope.launch {
+            try {
+                eng.saveConfigJSON(FtoJson.encodeSettings(updated))
+                _settings.value = updated
+                runCatching { _status.value = FtoJson.parseStatus(eng.statusJSON()) }
+                runCatching { eng.pairTicket() }.onSuccess { _pairTicket.value = it }
+                _notice.value = "Settings saved"
+            } catch (t: Throwable) {
+                _notice.value = t.message ?: "Save failed"
+            }
+        }
+    }
+    suspend fun classifyQrBytes(raw: ByteArray): ScannedQr = withContext(Dispatchers.Default) {
+        val json = Mobile.classifyScannedPayload(raw)
+        FtoJson.parseScannedQr(json)
+    }
+    fun encodeCompactQr(content: String): ByteArray {
+        return Mobile.encodeCompactQRPayload(content)
+    }
+    fun seedShowcaseData() {
+        started = true
+        _status.value = EngineStatus(
+            running = true,
+            peerId = "peer-local",
+            shortId = "pxr9-4f2a",
+            deviceName = "Pixel 9 Pro",
+            listenAddr = ":45872",
+            lanEnabled = true,
+            signalUrl = "https://signal.fto.pxr0.dev",
+            signalWsConnected = true,
+            onlinePeers = 2,
+            inboxCount = 1
+        )
+        _settings.value = DaemonSettings(
+            deviceName = "Pixel 9 Pro",
+            outputDir = "/storage/emulated/0/Download/fto",
+            policy = "ask",
+            discoverable = true,
+            enableLan = true,
+            enableNatMap = true,
+            enableBirthdayPunch = true,
+            signalUrl = "https://signal.fto.pxr0.dev"
+        )
+        _peers.value = listOf(
+            PeerItem(
+                id = "peer-mbp",
+                name = "MacBook Pro",
+                fingerprint = "9f4b2c8a1e7d6033b41c8e2a5f9d0142",
+                source = "lan",
+                trusted = true,
+                autoAccept = true,
+                online = true
+            ),
+            PeerItem(
+                id = "peer-ws",
+                name = "Workstation",
+                fingerprint = "3d7e1a90c4b28f61e20a7c5d8b1439a0",
+                source = "signal",
+                trusted = true,
+                autoAccept = false,
+                online = true
+            ),
+            PeerItem(
+                id = "peer-tab",
+                name = "Pixel Tablet",
+                fingerprint = "a1c85e20f9347b12c6d0e4a89123f7b4",
+                source = "signal",
+                trusted = true,
+                autoAccept = false,
+                online = false
+            )
+        )
+        _selectedFiles.value = listOf(
+            SelectedFile(Uri.parse("content://showcase/studio-renders/frame-01.png"), "frame-01.png", "studio-renders/frame-01.png", 22_124_953L, "studio-renders"),
+            SelectedFile(Uri.parse("content://showcase/studio-renders/frame-02.png"), "frame-02.png", "studio-renders/frame-02.png", 21_495_808L, "studio-renders"),
+            SelectedFile(Uri.parse("content://showcase/studio-renders/frame-03.png"), "frame-03.png", "studio-renders/frame-03.png", 23_068_672L, "studio-renders"),
+            SelectedFile(Uri.parse("content://showcase/studio-renders/frame-04.png"), "frame-04.png", "studio-renders/frame-04.png", 22_020_096L, "studio-renders"),
+            SelectedFile(Uri.parse("content://showcase/release-notes.pdf"), "release-notes.pdf", "release-notes.pdf", 1_887_436L, null),
+            SelectedFile(Uri.parse("content://showcase/hero-reel.mp4"), "hero-reel.mp4", "hero-reel.mp4", 48_444_211L, null)
+        )
+        _inbox.value = listOf(
+            InboxItem(
+                id = "inbox-1",
+                peerId = "peer-mbp",
+                peerName = "MacBook Pro",
+                name = "product-shots.zip",
+                totalSize = 134_637_158L,
+                isArchive = true,
+                entryCount = 12
+            )
+        )
+        _transfers.value = linkedMapOf(
+            "tx-2" to TransferProgress(
+                id = "tx-2",
+                direction = "send",
+                peerName = "MacBook Pro",
+                fileName = "design-tokens.zip",
+                state = "transferring",
+                bytesTransferred = 44_879_052L,
+                totalBytes = 65_431_142L,
+                speedBps = 40_265_318.0,
+                etaMs = 1200L
+            ),
+            "tx-1" to TransferProgress(
+                id = "tx-1",
+                direction = "send",
+                peerName = "Workstation",
+                fileName = "brand-kit.tar.zst",
+                state = "completed",
+                bytesTransferred = 14_889_779L,
+                totalBytes = 14_889_779L,
+                sha256 = "e3b0c44298fc1c149afbf4c8996fb924"
+            ),
+            "rx-2" to TransferProgress(
+                id = "rx-2",
+                direction = "receive",
+                peerName = "Workstation",
+                fileName = "fto-v2.2.0.apk",
+                state = "transferring",
+                bytesTransferred = 19_084_083L,
+                totalBytes = 25_794_969L,
+                speedBps = 43_201_331.0,
+                etaMs = 900L
+            ),
+            "rx-1" to TransferProgress(
+                id = "rx-1",
+                direction = "receive",
+                peerName = "MacBook Pro",
+                fileName = "quarterly-deck.pdf",
+                state = "completed",
+                bytesTransferred = 6_710_886L,
+                totalBytes = 6_710_886L,
+                sha256 = "8f434346648f6b96df89dda901c5176b",
+                savedPath = "/storage/emulated/0/Download/fto/quarterly-deck.pdf"
+            )
+        )
+    }
+    companion object {
+        @Volatile
+        private var instance: FtoRepository? = null
+        fun get(context: Context): FtoRepository {
+            return instance ?: synchronized(this) {
+                instance ?: FtoRepository(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+}

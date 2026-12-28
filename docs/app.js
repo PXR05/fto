@@ -7,11 +7,12 @@
   const heroBtn = document.getElementById("hero-dl-btn");
   const triggerBtn = document.getElementById("dl-picker-trigger");
   const panelEl = document.getElementById("dl-picker-panel");
+  const archRow = document.getElementById("dl-arch-row");
   const pkgRow = document.getElementById("dl-pkg-row");
   const pkgGroup = document.getElementById("dl-pkg-group");
   const assetNameEl = document.getElementById("dl-asset-name");
 
-  const osLabels = { windows: "Windows", macos: "macOS", linux: "Linux" };
+  const osLabels = { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android" };
   const archLabels = { amd64: "x64", arm64: "ARM64" };
   const pkgLabels = {
     installer: "installer",
@@ -20,6 +21,7 @@
     deb: ".deb",
     rpm: ".rpm",
     appimage: "AppImage",
+    apk: "APK",
   };
   const pkgOptionsByOS = {
     windows: [
@@ -39,9 +41,11 @@
       { id: "ui", label: "UI" },
       { id: "binary", label: "CLI" },
     ],
+    android: [{ id: "apk", label: "APK" }],
   };
 
   function defaultPkgFor(os, distro) {
+    if (os === "android") return "apk";
     if (os === "linux") {
       if (["Ubuntu", "Debian", "Linux Mint", "Pop!_OS"].includes(distro)) return "deb";
       if (["Fedora", "openSUSE"].includes(distro)) return "rpm";
@@ -71,12 +75,15 @@
   function detectPlatform() {
     const ua = navigator.userAgent || "";
     const plat = navigator.platform || "";
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(ua);
+    const isIOS = /iPhone|iPad|iPod/i.test(ua);
 
     let os = "windows";
     let detected = false;
     let distro = "";
-    if (!isMobile) {
+    if (/Android/i.test(ua)) {
+      os = "android";
+      detected = true;
+    } else if (!isIOS) {
       if (/Win/i.test(plat) || /Windows/i.test(ua)) {
         os = "windows";
         detected = true;
@@ -99,6 +106,7 @@
   let releaseAssets = [];
 
   function expectedFilename(os, arch, pkg) {
+    if (os === "android") return "fto-android-universal.apk";
     if (os === "windows") {
       if (pkg === "installer") return `fto-windows-${arch}-setup.exe`;
       if (pkg === "ui") return `fto-ui-windows-${arch}.exe`;
@@ -151,13 +159,13 @@
       btn.setAttribute("aria-pressed", String(btn.dataset.arch === state.arch));
     });
 
-    if (pkgRow) {
-      pkgRow.hidden = false;
-    }
+    const isAndroid = state.os === "android";
+    if (archRow) archRow.hidden = isAndroid;
+    if (pkgRow) pkgRow.hidden = isAndroid;
 
     let asset = resolveAsset(state.os, state.arch, state.pkg);
     let activePkg = state.pkg;
-    if (!userOverrode && releaseAssets.length && !asset && state.pkg !== "binary" && state.pkg !== "ui") {
+    if (!isAndroid && !userOverrode && releaseAssets.length && !asset && state.pkg !== "binary" && state.pkg !== "ui") {
       const fallbackBinary = resolveAsset(state.os, state.arch, "binary");
       if (fallbackBinary) {
         asset = fallbackBinary;
@@ -170,8 +178,12 @@
     heroBtn.setAttribute("href", releaseAssets.length && !asset ? fallbackReleaseUrl : url);
 
     if (userOverrode || state.detected) {
-      const osLabel = state.os === "linux" && state.distro ? state.distro : osLabels[state.os];
-      heroBtn.textContent = `Download for ${osLabel} (${archLabels[state.arch]} ${pkgLabels[activePkg]})`;
+      if (isAndroid) {
+        heroBtn.textContent = "Download for Android (APK)";
+      } else {
+        const osLabel = state.os === "linux" && state.distro ? state.distro : osLabels[state.os];
+        heroBtn.textContent = `Download for ${osLabel} (${archLabels[state.arch]} ${pkgLabels[activePkg]})`;
+      }
     } else {
       heroBtn.textContent = "Download";
     }
@@ -241,7 +253,11 @@
       .then((ua) => {
         if (userOverrode) return;
         const p = (ua.platform || "").toLowerCase();
-        if (p.includes("win")) {
+        if (p.includes("android")) {
+          state.os = "android";
+          state.pkg = "apk";
+          state.detected = true;
+        } else if (p.includes("win")) {
           state.os = "windows";
           state.detected = true;
         } else if (p.includes("mac")) {
@@ -319,7 +335,7 @@
   const previewSubByTab = {
     desktop: 'Launch FTO from your app menu, or run <code>fto ui</code>.',
     cli: 'Run <code>fto</code> to open the interactive terminal UI.',
-    mobile: 'iOS and Android apps are planned.',
+    mobile: 'Native Android app with QR scanning, LAN/WAN transfers, and in-app updates.',
   };
   const previewTabs = document.querySelectorAll("[data-interface-tab]");
   const previewPanels = document.querySelectorAll("[data-interface-panel]");

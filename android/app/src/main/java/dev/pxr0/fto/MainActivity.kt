@@ -1,0 +1,614 @@
+package dev.pxr0.fto
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.EaseOut
+import androidx.compose.animation.core.EaseOutQuart
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowCompat
+import dev.pxr0.fto.data.FtoRepository
+import dev.pxr0.fto.qr.QrScannerOverlay
+import dev.pxr0.fto.ui.PeersScreen
+import dev.pxr0.fto.ui.ReceiveScreen
+import dev.pxr0.fto.ui.SendScreen
+import dev.pxr0.fto.ui.SettingsScreen
+import dev.pxr0.fto.ui.theme.FontSatoshi
+import dev.pxr0.fto.ui.theme.FtoColors
+import dev.pxr0.fto.ui.theme.FtoIcons
+import dev.pxr0.fto.ui.theme.FtoTheme
+import dev.pxr0.fto.update.AppUpdater
+import dev.pxr0.fto.update.UpdateState
+import kotlin.math.abs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private enum class ScanMode { NONE, RECEIVE, PAIR }
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val repo = FtoRepository.get(this)
+        val isShowcase = BuildConfig.DEBUG && intent?.getBooleanExtra("showcase", false) == true
+        if (isShowcase) {
+            repo.seedShowcaseData()
+            window.decorView.post {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    hide(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        } else {
+            repo.ensureStarted()
+        }
+        val initialTab = if (isShowcase) intent.getIntExtra("showcase_tab", 0).coerceIn(0, 3) else 0
+        setContent {
+            FtoTheme {
+                FtoAppRoot(repo = repo, initialTab = initialTab)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val requestedTab by repo.requestedTab.collectAsState()
+
+    val pagerState = rememberPagerState(initialPage = initialTab, pageCount = { 4 })
+    var scanMode by remember { mutableStateOf(ScanMode.NONE) }
+
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) repo.addDocumentUris(uris)
+    }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) repo.addTreeUri(uri)
+    }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    var navJob by remember { mutableStateOf<Job?>(null) }
+    val navigateToTab = remember(pagerState, scope) {
+        { next: Int ->
+            val target = next.coerceIn(0, 3)
+            val distance = abs(target - pagerState.currentPage)
+            if (distance > 0) {
+                navJob?.cancel()
+                navJob = scope.launch {
+                    pagerState.animateScrollToPage(
+                        page = target,
+                        animationSpec = tween(
+                            durationMillis = 500,
+                            easing = EaseOutQuart
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(requestedTab) {
+        requestedTab?.let { target ->
+            navigateToTab(target)
+            repo.consumeRequestedTab()
+        }
+    }
+
+    val launchFiles = remember(filePicker) { { filePicker.launch(arrayOf("*/*")) } }
+    val launchFolder = remember(folderPicker) { { folderPicker.launch(null) } }
+    val openReceiveScanner = remember { { scanMode = ScanMode.RECEIVE } }
+    val openPairScanner = remember { { scanMode = ScanMode.PAIR } }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(FtoColors.Bg)
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 3,
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) { page ->
+            when (page) {
+                0 -> SendTab(
+                    repo = repo,
+                    onLaunchFilePicker = launchFiles,
+                    onLaunchFolderPicker = launchFolder
+                )
+                1 -> ReceiveTab(
+                    repo = repo,
+                    onOpenScanner = openReceiveScanner
+                )
+                2 -> PeersTab(
+                    repo = repo,
+                    onScanPeerQr = openPairScanner
+                )
+                3 -> SettingsTab(repo = repo)
+            }
+        }
+
+        NavBarHost(
+            repo = repo,
+            activeTabProvider = { pagerState.targetPage },
+            onSelect = navigateToTab,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+
+        NoticeHost(
+            repo = repo,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
+
+        AnimatedVisibility(
+            visible = scanMode != ScanMode.NONE,
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                scaleIn(tween(200, easing = FastOutSlowInEasing), initialScale = 0.97f),
+            exit = fadeOut(tween(130, easing = FastOutSlowInEasing)) +
+                scaleOut(tween(130, easing = FastOutSlowInEasing), targetScale = 0.98f)
+        ) {
+            val mode = scanMode
+            QrScannerOverlay(
+                title = if (mode == ScanMode.PAIR) "Scan peer QR" else "Scan QR",
+                subtitle = if (mode == ScanMode.PAIR) "Pair a nearby or remote device" else "Point at a transfer code",
+                onResult = { rawBytes ->
+                    scanMode = ScanMode.NONE
+                    scope.launch {
+                        runCatching { repo.classifyQrBytes(rawBytes) }
+                            .onSuccess { scanned ->
+                                when (scanned.kind) {
+                                    "pair" -> {
+                                        repo.trustPeer(scanned.value, scanned.name)
+                                        pagerState.animateScrollToPage(2)
+                                    }
+                                    "offer", "code" -> {
+                                        repo.joinOneOff(scanned.value)
+                                        pagerState.animateScrollToPage(1)
+                                    }
+                                    else -> {
+                                        if (mode == ScanMode.PAIR) {
+                                            repo.trustPeer(scanned.value)
+                                            pagerState.animateScrollToPage(2)
+                                        } else {
+                                            repo.joinOneOff(scanned.value)
+                                            pagerState.animateScrollToPage(1)
+                                        }
+                                    }
+                                }
+                            }
+                            .onFailure {
+                                repo.joinOneOff(String(rawBytes, Charsets.UTF_8))
+                            }
+                    }
+                },
+                onDismiss = { scanMode = ScanMode.NONE }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SendTab(
+    repo: FtoRepository,
+    onLaunchFilePicker: () -> Unit,
+    onLaunchFolderPicker: () -> Unit
+) {
+    val selectedFiles by repo.selectedFiles.collectAsState()
+    val peers by repo.peers.collectAsState()
+    val oneOffSession by repo.oneOffSession.collectAsState()
+    val oneOffLoading by repo.oneOffLoading.collectAsState()
+    val sendingToPeer by repo.sendingToPeer.collectAsState()
+    val transfers by repo.transfers.collectAsState()
+    val outbound = remember(transfers) {
+        transfers.values.filter { it.direction == "send" }.sortedByDescending { it.id }
+    }
+    val onRemoveFile = remember(repo) { { uri: android.net.Uri -> repo.removeSelectedFile(uri) } }
+    val onRemoveFolder = remember(repo) { { name: String -> repo.removeSelectedFolder(name) } }
+    val onClearFiles = remember(repo) { { repo.clearSelectedFiles() } }
+    val onSendToPeer = remember(repo) { { peer: String, compress: Boolean -> repo.sendToPeer(peer, compress) } }
+    val onHostOneOff = remember(repo) { { compress: Boolean -> repo.startOneOffHost(compress) } }
+    val onCancelOneOff = remember(repo) { { repo.cancelOneOffHost() } }
+    val onCancelTransfer = remember(repo) { { id: String -> repo.cancelTransfer(id) } }
+
+    SendScreen(
+        selectedFiles = selectedFiles,
+        peers = peers,
+        oneOffSession = oneOffSession,
+        oneOffLoading = oneOffLoading,
+        sendingToPeer = sendingToPeer,
+        outboundTransfers = outbound,
+        onLaunchFilePicker = onLaunchFilePicker,
+        onLaunchFolderPicker = onLaunchFolderPicker,
+        onRemoveFile = onRemoveFile,
+        onRemoveFolder = onRemoveFolder,
+        onClearFiles = onClearFiles,
+        onSendToPeer = onSendToPeer,
+        onHostOneOff = onHostOneOff,
+        onCancelOneOff = onCancelOneOff,
+        onCancelTransfer = onCancelTransfer
+    )
+}
+
+@Composable
+private fun ReceiveTab(
+    repo: FtoRepository,
+    onOpenScanner: () -> Unit
+) {
+    val inbox by repo.inbox.collectAsState()
+    val transfers by repo.transfers.collectAsState()
+    val joiningOneOff by repo.joiningOneOff.collectAsState()
+    val inbound = remember(transfers) {
+        transfers.values.filter { it.direction == "receive" }.sortedByDescending { it.id }
+    }
+    val onRespondInbox = remember(repo) { { id: String, accept: Boolean -> repo.respondInbox(id, accept) } }
+    val onJoinOneOff = remember(repo) { { code: String -> repo.joinOneOff(code) } }
+    val onCancelTransfer = remember(repo) { { id: String -> repo.cancelTransfer(id) } }
+
+    ReceiveScreen(
+        inbox = inbox,
+        inboundTransfers = inbound,
+        joiningOneOff = joiningOneOff,
+        onRespondInbox = onRespondInbox,
+        onJoinOneOff = onJoinOneOff,
+        onOpenScanner = onOpenScanner,
+        onCancelTransfer = onCancelTransfer
+    )
+}
+
+@Composable
+private fun PeersTab(
+    repo: FtoRepository,
+    onScanPeerQr: () -> Unit
+) {
+    val status by repo.status.collectAsState()
+    val settings by repo.settings.collectAsState()
+    val peers by repo.peers.collectAsState()
+    val isRefreshingPeers by repo.isRefreshingPeers.collectAsState()
+    val pairTicket by repo.pairTicket.collectAsState()
+    val pairQrPayload = remember(pairTicket) {
+        if (pairTicket.isNotEmpty()) repo.encodeCompactQr(pairTicket) else ByteArray(0)
+    }
+    val onRefresh = remember(repo) { { repo.refreshPeers() } }
+    val onTrustPeer = remember(repo) { { ticketOrId: String, name: String -> repo.trustPeer(ticketOrId, name) } }
+    val onRemovePeer = remember(repo) { { id: String -> repo.removePeer(id) } }
+    val onSetAutoAccept = remember(repo) { { id: String, enabled: Boolean -> repo.setAutoAccept(id, enabled) } }
+
+    PeersScreen(
+        deviceName = status.deviceName.ifBlank { settings.deviceName },
+        peers = peers,
+        isRefreshing = isRefreshingPeers,
+        pairTicket = pairTicket,
+        pairQrPayload = pairQrPayload,
+        onRefresh = onRefresh,
+        onTrustPeer = onTrustPeer,
+        onRemovePeer = onRemovePeer,
+        onSetAutoAccept = onSetAutoAccept,
+        onScanPeerQr = onScanPeerQr
+    )
+}
+
+@Composable
+private fun SettingsTab(repo: FtoRepository) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val status by repo.status.collectAsState()
+    val settings by repo.settings.collectAsState()
+    var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+
+    SettingsScreen(
+        signalConnected = status.signalWsConnected,
+        settings = settings,
+        updateState = updateState,
+        onCheckUpdate = {
+            scope.launch {
+                updateState = UpdateState.Checking
+                updateState = AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+            }
+        },
+        onDownloadUpdate = { release ->
+            scope.launch {
+                updateState = UpdateState.Downloading(release, 0f)
+                val result = AppUpdater.downloadApk(
+                    context = context,
+                    release = release,
+                    currentVersion = BuildConfig.VERSION_NAME
+                ) { progress ->
+                    updateState = UpdateState.Downloading(release, progress)
+                }
+                updateState = result.fold(
+                    onSuccess = { apk ->
+                        AppUpdater.installApk(context, apk)
+                        UpdateState.ReadyToInstall(release, apk)
+                    },
+                    onFailure = { err ->
+                        UpdateState.Error(err.message ?: "Download failed")
+                    }
+                )
+            }
+        },
+        onInstallUpdate = { apk ->
+            AppUpdater.installApk(context, apk)
+        },
+        onSave = { repo.saveSettings(it) }
+    )
+}
+
+@Composable
+private fun NavBarHost(
+    repo: FtoRepository,
+    activeTabProvider: () -> Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val inbox by repo.inbox.collectAsState()
+    val activeTab = activeTabProvider()
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    AnimatedVisibility(
+        visible = !imeVisible,
+        enter = fadeIn(tween(150, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(90, easing = FastOutSlowInEasing)),
+        modifier = modifier
+    ) {
+        FtoOverlayNavBar(
+            activeTab = activeTab,
+            inboxCount = inbox.size,
+            onSelect = onSelect
+        )
+    }
+}
+
+@Composable
+private fun NoticeHost(
+    repo: FtoRepository,
+    modifier: Modifier = Modifier
+) {
+    val notice by repo.notice.collectAsState()
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(4200)
+            repo.clearNotice()
+        }
+    }
+    AnimatedVisibility(
+        visible = notice != null,
+        enter = slideInVertically(
+            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+        ) { -it } + fadeIn(tween(180)),
+        exit = slideOutVertically(
+            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+        ) { -it } + fadeOut(tween(140)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(FtoColors.Surface2)
+                .border(1.dp, FtoColors.LineStrong, RoundedCornerShape(12.dp))
+                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = notice.orEmpty(),
+                fontFamily = FontSatoshi,
+                fontSize = 13.sp,
+                color = FtoColors.Ink,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            IconButton(onClick = { repo.clearNotice() }, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    imageVector = FtoIcons.Close,
+                    contentDescription = "Dismiss",
+                    tint = FtoColors.Muted,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+    }
+}
+
+private data class NavTab(val label: String, val icon: ImageVector)
+
+@Composable
+private fun FtoOverlayNavBar(
+    activeTab: Int,
+    inboxCount: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val tabs = remember {
+        listOf(
+            NavTab("Send", FtoIcons.Send),
+            NavTab("Receive", FtoIcons.Receive),
+            NavTab("Peers", FtoIcons.Peers),
+            NavTab("Settings", FtoIcons.Settings)
+        )
+    }
+
+    val scrimBrush = remember {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.Transparent,
+                0.28f to FtoColors.Bg.copy(alpha = 0.80f),
+                0.56f to FtoColors.Bg.copy(alpha = 0.96f),
+                1.0f to FtoColors.Bg
+            )
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(scrimBrush)
+            .navigationBarsPadding()
+            .padding(top = 18.dp, bottom = 8.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(60.dp)
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEachIndexed { index, tab ->
+                    val selected = activeTab == index
+                    val tint by animateColorAsState(
+                        targetValue = if (selected) FtoColors.Ink else FtoColors.Dim,
+                        animationSpec = tween(durationMillis = 150),
+                        label = "navTint"
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.08f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "navScale"
+                    )
+                    val interaction = remember { MutableInteractionSource() }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(56.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null
+                            ) {
+                                if (!selected) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(index)
+                                }
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = iconScale
+                                scaleY = iconScale
+                            }
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = tint,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            if (index == 1 && inboxCount > 0 && !selected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .align(Alignment.TopEnd)
+                                        .clip(CircleShape)
+                                        .background(FtoColors.Accent)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = tab.label,
+                            fontFamily = FontSatoshi,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = tint,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

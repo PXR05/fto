@@ -185,6 +185,25 @@ func (s *Store) SetAutoAccept(idOrName string, auto bool) error {
 	return s.saveLocked()
 }
 
+func (s *Store) UpdateName(id, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.peers[id]
+	if !ok {
+		return ErrPeerNotFound
+	}
+	if p.Name == name {
+		return nil
+	}
+	p.Name = name
+	s.peers[id] = p
+	return s.saveLocked()
+}
+
 func (s *Store) findLocked(idOrName string) (Peer, error) {
 	q := strings.TrimSpace(idOrName)
 	if q == "" {

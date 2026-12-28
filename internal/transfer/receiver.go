@@ -27,6 +27,11 @@ type Receiver struct {
 	cfg      config.Config
 	approve  ApproveFunc
 	reporter Reporter
+	sink     FileSink
+}
+func (r *Receiver) WithFileSink(sink FileSink) *Receiver {
+	r.sink = sink
+	return r
 }
 
 func NewReceiver(cfg config.Config, approve ApproveFunc, reporter Reporter) *Receiver {
@@ -93,7 +98,8 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		resumeOffset int64
 		partialSHA   string
 	)
-	if manifest.Resumable && !manifest.IsArchive {
+	useSink := !manifest.IsArchive && r.sink != nil
+	if manifest.Resumable && !manifest.IsArchive && !useSink {
 		pp := protocol.PartPath(r.cfg.OutputDir, safeName, manifest.TransferID)
 		resumeOffset, partialSHA, _ = protocol.InspectPartial(pp, manifest.TotalSize)
 	}
@@ -125,7 +131,7 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		return nil, err
 	}
 
-	if manifest.Resumable && !manifest.IsArchive && filepath.Clean(destDir) != filepath.Clean(r.cfg.OutputDir) {
+	if manifest.Resumable && !manifest.IsArchive && !useSink && filepath.Clean(destDir) != filepath.Clean(r.cfg.OutputDir) {
 		pp := protocol.PartPath(destDir, safeName, manifest.TransferID)
 		resumeOffset, partialSHA, _ = protocol.InspectPartial(pp, manifest.TotalSize)
 	}
@@ -197,6 +203,7 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		hasher     = sha256.New()
 		savedPath  string
 		partPath   string
+		sinkWriter io.WriteCloser
 		extractDir string
 		streamErr  error
 	)
@@ -207,7 +214,36 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		deadlineDst: dataStream,
 	}
 
-	if !manifest.IsArchive {
+	if useSink {
+		sinkWriter, _, err = r.sink.OpenTemp(safeName, manifest.TotalSize)
+		if err != nil {
+			return nil, err
+		}
+		buf := make([]byte, r.cfg.ChunkSize)
+		for {
+			if ctx.Err() != nil {
+				streamErr = ctx.Err()
+				break
+			}
+			n, rerr := idleReader.Read(buf)
+			if n > 0 {
+				chunk := buf[:n]
+				if _, werr := sinkWriter.Write(chunk); werr != nil {
+					streamErr = werr
+					break
+				}
+				_, _ = hasher.Write(chunk)
+				reportTick(int64(n))
+			}
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				streamErr = rerr
+				break
+			}
+		}
+	} else if !manifest.IsArchive {
 		partPath = protocol.PartPath(destDir, safeName, manifest.TransferID)
 		var outFile *os.File
 		if effectiveOffset > 0 {
@@ -273,7 +309,9 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 	}
 
 	if streamErr != nil {
-
+		if useSink && sinkWriter != nil {
+			_ = r.sink.Abort(safeName, sinkWriter)
+		}
 		if extractDir != "" {
 			_ = os.RemoveAll(extractDir)
 		}
@@ -302,6 +340,9 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 	case compRes = <-ctrlCh:
 	}
 	if compRes.err != nil {
+		if useSink && sinkWriter != nil {
+			_ = r.sink.Abort(safeName, sinkWriter)
+		}
 		if extractDir != "" {
 			_ = os.RemoveAll(extractDir)
 		}
@@ -312,6 +353,9 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 	compEnv := compRes.env
 
 	if compEnv.Type == protocol.MsgCancel {
+		if useSink && sinkWriter != nil {
+			_ = r.sink.Abort(safeName, sinkWriter)
+		}
 		if extractDir != "" {
 			_ = os.RemoveAll(extractDir)
 		}
@@ -319,6 +363,9 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		return nil, context.Canceled
 	}
 	if compEnv.Type != protocol.MsgComplete {
+		if useSink && sinkWriter != nil {
+			_ = r.sink.Abort(safeName, sinkWriter)
+		}
 		err := fmt.Errorf("expected complete message, got %q", compEnv.Type)
 		r.report(Progress{State: StateError, Error: err, Manifest: &manifest, PathType: session.PathType()})
 		return nil, err
@@ -331,6 +378,9 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 
 	gotSHA := hex.EncodeToString(hasher.Sum(nil))
 	if subtle.ConstantTimeCompare([]byte(gotSHA), []byte(comp.SHA256)) != 1 {
+		if useSink && sinkWriter != nil {
+			_ = r.sink.Abort(safeName, sinkWriter)
+		}
 		if partPath != "" {
 			_ = os.Remove(partPath)
 		}
@@ -343,7 +393,14 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		return nil, err
 	}
 
-	if !manifest.IsArchive {
+	if useSink {
+		committedPath, cerr := r.sink.Commit(safeName, sinkWriter)
+		if cerr != nil {
+			_ = protocol.WriteFrame(ctrl, protocol.MsgAck, protocol.AckPayload{OK: false, Error: cerr.Error()})
+			return nil, fmt.Errorf("commit file: %w", cerr)
+		}
+		savedPath = committedPath
+	} else if !manifest.IsArchive {
 		finalPath := protocol.ResolveConflictPath(filepath.Join(destDir, safeName))
 		if err := os.Rename(partPath, finalPath); err != nil {
 			_ = protocol.WriteFrame(ctrl, protocol.MsgAck, protocol.AckPayload{OK: false, Error: err.Error()})

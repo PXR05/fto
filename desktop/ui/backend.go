@@ -187,7 +187,7 @@ func (b *localBackend) LoadConfig() (config.DaemonConfig, error) {
 }
 
 func (b *localBackend) SaveConfig(cfg config.DaemonConfig) error {
-	return config.SaveDaemonConfig(b.configDir, cfg)
+	return b.engine.ReloadConfig(cfg)
 }
 
 func (b *localBackend) Close() error {
@@ -451,7 +451,11 @@ func (b *ipcBackend) LoadConfig() (config.DaemonConfig, error) {
 }
 
 func (b *ipcBackend) SaveConfig(cfg config.DaemonConfig) error {
-	return config.SaveDaemonConfig(b.configDir, cfg)
+	if err := config.SaveDaemonConfig(b.configDir, cfg); err != nil {
+		return err
+	}
+	_ = b.client.ReloadConfig(context.Background(), cfg)
+	return nil
 }
 
 func (b *ipcBackend) Close() error {

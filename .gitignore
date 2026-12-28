@@ -16,3 +16,6 @@ go.work.sum
 worker/node_modules/
 worker/.cloudflare/
 desktop/build/
+*.jks
+*.keystore
+keystore.properties

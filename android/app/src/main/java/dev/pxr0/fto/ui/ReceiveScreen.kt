@@ -1,0 +1,302 @@
+package dev.pxr0.fto.ui
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.pxr0.fto.data.InboxItem
+import dev.pxr0.fto.data.TransferProgress
+import dev.pxr0.fto.data.formatBytes
+import dev.pxr0.fto.ui.components.CodeInputRow
+import dev.pxr0.fto.ui.components.FtoDangerButton
+import dev.pxr0.fto.ui.components.FtoDivider
+import dev.pxr0.fto.ui.components.FtoPrimaryButton
+import dev.pxr0.fto.ui.components.FtoProgressBar
+import dev.pxr0.fto.ui.components.FtoSecondaryButton
+import dev.pxr0.fto.ui.components.TransferProgressRow
+import dev.pxr0.fto.ui.theme.FontMono
+import dev.pxr0.fto.ui.theme.MonoTracking
+import dev.pxr0.fto.ui.theme.FontSatoshi
+import dev.pxr0.fto.ui.theme.FtoColors
+import dev.pxr0.fto.ui.theme.FtoIcons
+import dev.pxr0.fto.util.openSavedTransfer
+import dev.pxr0.fto.util.pasteText
+
+@Composable
+fun ReceiveScreen(
+    inbox: List<InboxItem>,
+    inboundTransfers: List<TransferProgress>,
+    joiningOneOff: Boolean,
+    onRespondInbox: (String, Boolean) -> Unit,
+    onJoinOneOff: (String) -> Unit,
+    onOpenScanner: () -> Unit,
+    onCancelTransfer: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var input by remember { mutableStateOf("") }
+
+    fun pasteClipboard() {
+        val clip = context.pasteText()
+        if (clip.isNotEmpty()) input = clip
+    }
+
+    fun submitCode() {
+        val trimmed = input.trim()
+        if (trimmed.isNotEmpty()) {
+            onJoinOneOff(trimmed)
+            input = ""
+        }
+    }
+
+    val hasItems = inbox.isNotEmpty() || inboundTransfers.isNotEmpty()
+    val density = LocalDensity.current
+    val imeBottom = with(density) { WindowInsets.ime.getBottom(this).toDp() }
+    val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val bottomInset = maxOf(navBottom + 92.dp, imeBottom + 12.dp)
+
+    val heroTop = (LocalConfiguration.current.screenHeightDp * 0.26f).dp
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = bottomInset)
+    ) {
+        AnimatedContent(
+            targetState = hasItems,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            transitionSpec = {
+                (fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                    fadeOut(tween(120, easing = FastOutSlowInEasing)))
+                    .using(SizeTransform(clip = false))
+            },
+            label = "receiveContent"
+        ) { populated ->
+            if (!populated) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 20.dp, end = 20.dp, top = heroTop),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = FtoIcons.Receive,
+                        contentDescription = null,
+                        tint = FtoColors.Ink,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = "Receive",
+                        fontFamily = FontSatoshi,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 30.sp,
+                        letterSpacing = (-0.8).sp,
+                        color = FtoColors.Ink
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 16.dp)
+                ) {
+                    if (inbox.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "Incoming",
+                                fontFamily = FontSatoshi,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 24.sp,
+                                letterSpacing = (-0.5).sp,
+                                color = FtoColors.Ink
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            FtoDivider()
+                        }
+                        items(inbox, key = { it.id }) { item ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem()
+                                    .padding(vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = item.peerName,
+                                    fontFamily = FontSatoshi,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = FtoColors.Ink
+                                )
+                                val meta = buildString {
+                                    append("${item.name} · ${formatBytes(item.totalSize)}")
+                                    if (item.isArchive && item.entryCount > 0) append(" · ${item.entryCount} files")
+                                }
+                                Text(
+                                    text = meta,
+                                    fontFamily = FontMono,
+                                    fontSize = 11.sp,
+                                    letterSpacing = MonoTracking,
+                                    color = FtoColors.Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FtoPrimaryButton(
+                                        text = "Accept",
+                                        onClick = { onRespondInbox(item.id, true) },
+                                        modifier = Modifier.weight(1f),
+                                        height = 40.dp
+                                    )
+                                    FtoDangerButton(
+                                        text = "Reject",
+                                        onClick = { onRespondInbox(item.id, false) },
+                                        height = 40.dp
+                                    )
+                                }
+                            }
+                            FtoDivider()
+                        }
+                    }
+
+                    if (inboundTransfers.isNotEmpty()) {
+                        item {
+                            if (inbox.isNotEmpty()) Spacer(modifier = Modifier.height(20.dp))
+                            Text(
+                                text = "Received",
+                                fontFamily = FontSatoshi,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (inbox.isEmpty()) 24.sp else 18.sp,
+                                letterSpacing = (-0.4).sp,
+                                color = FtoColors.Ink
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
+                        items(inboundTransfers, key = { it.id }, contentType = { "tx" }) { tx ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem(
+                                        fadeInSpec = tween(180, easing = FastOutSlowInEasing),
+                                        placementSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        ),
+                                        fadeOutSpec = tween(130, easing = FastOutSlowInEasing)
+                                    )
+                            ) {
+                                TransferProgressRow(
+                                    transfer = tx,
+                                    onCancel = onCancelTransfer,
+                                    onOpen = { openSavedTransfer(context, it.savedPath, it.fileName) }
+                                )
+                                FtoDivider()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AnimatedVisibility(
+                visible = joiningOneOff,
+                enter = expandVertically(
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + fadeIn(tween(180)),
+                exit = shrinkVertically(
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                ) + fadeOut(tween(130))
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FtoProgressBar(progress = -1f, height = 4.dp)
+                    Text(
+                        text = "Connecting...",
+                        fontFamily = FontSatoshi,
+                        fontSize = 12.sp,
+                        color = FtoColors.Muted
+                    )
+                }
+            }
+            CodeInputRow(
+                value = input,
+                onValueChange = { input = it },
+                placeholder = "ABCD-2345",
+                onPaste = { pasteClipboard() },
+                onSubmit = { submitCode() }
+            )
+            if (inbox.isNotEmpty()) {
+                FtoSecondaryButton(
+                    text = "Scan QR",
+                    icon = FtoIcons.Scan,
+                    onClick = onOpenScanner,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                FtoPrimaryButton(
+                    text = "Scan QR",
+                    icon = FtoIcons.Scan,
+                    onClick = onOpenScanner,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}

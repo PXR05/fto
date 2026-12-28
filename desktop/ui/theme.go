@@ -44,7 +44,7 @@ var (
 )
 
 const (
-	fontDisplay = "Space Grotesk"
+	fontDisplay = "Satoshi"
 	fontMono    = "JetBrains Mono"
 )
 
@@ -62,39 +62,9 @@ var (
 		},
 		ExitDuration: 120 * time.Millisecond,
 	}
-	trMorphPrimary = &ui.Transition{
-		Animation: ui.Animation{
-			Duration: 260 * time.Millisecond,
-			Oklab:    true,
-		},
-		Match:        slotPrimary,
-		Fly:          true,
-		Size:         true,
-		Position:     true,
-		ExitDuration: 150 * time.Millisecond,
-	}
-	trMorphSecondary = &ui.Transition{
-		Animation: ui.Animation{
-			Duration: 260 * time.Millisecond,
-			Oklab:    true,
-		},
-		Match:        slotSecondary,
-		Fly:          true,
-		Size:         true,
-		Position:     true,
-		ExitDuration: 150 * time.Millisecond,
-	}
-	trMorphTertiary = &ui.Transition{
-		Animation: ui.Animation{
-			Duration: 260 * time.Millisecond,
-			Oklab:    true,
-		},
-		Match:        slotTertiary,
-		Fly:          true,
-		Size:         true,
-		Position:     true,
-		ExitDuration: 150 * time.Millisecond,
-	}
+	trMorphPrimary   = morphTransition(slotPrimary)
+	trMorphSecondary = morphTransition(slotSecondary)
+	trMorphTertiary  = morphTransition(slotTertiary)
 	trItem = &ui.Transition{
 		Animation: ui.Animation{
 			Duration: 180 * time.Millisecond,
@@ -111,6 +81,21 @@ var (
 		ExitDuration: 110 * time.Millisecond,
 	}
 )
+
+
+func morphTransition(slot bentoSlot) *ui.Transition {
+	return &ui.Transition{
+		Animation: ui.Animation{
+			Duration: 260 * time.Millisecond,
+			Oklab:    true,
+		},
+		Match:        slot,
+		Fly:          true,
+		Size:         true,
+		Position:     true,
+		ExitDuration: 150 * time.Millisecond,
+	}
+}
 
 var (
 	styleBentoTile = s.Of(
@@ -148,18 +133,20 @@ var (
 	styleMonoDim = s.Of(
 		s.Font(fontMono),
 		s.FontSize(12),
+		s.LetterSpacing(-0.4),
 		s.TextColor(colorDim),
 	)
 	styleMonoGood = s.Of(
 		s.Font(fontMono),
 		s.FontSize(12),
+		s.LetterSpacing(-0.4),
 		s.TextColor(colorGood),
 	)
 	styleMonoCode = s.Of(
 		s.Font(fontMono),
 		s.FontSize(28),
 		s.FontWeight(s.Bold),
-		s.LetterSpacing(1.5),
+		s.LetterSpacing(0.4),
 		s.TextColor(colorAccent),
 	)
 	stylePrimaryBtn = s.Of(
@@ -257,9 +244,8 @@ var (
 		ui.Animate(trFast),
 	)
 	styleItemMotion = s.Of(
-		s.Enter(s.Opacity(0), s.Translate(0, 6), s.Scale(0.98)),
-		s.Exit(s.Opacity(0), s.Scale(0.98)),
-		ui.Animate(trItem),
+		s.Enter(s.Opacity(0), s.Translate(0, 4)),
+		ui.Animate(trFast),
 	)
 )
 

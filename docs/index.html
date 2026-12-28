@@ -5,7 +5,7 @@
   <meta charset="utf-8" />
   <meta name="color-scheme" content="dark" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FTO - P2P file transfer</title>
+  <title>FTO - Unlimited file transfer</title>
   <meta name="description"
     content="Direct P2P file transfer in Go over QUIC with auto-discovery, fingerprint pinning, NAT-PMP/UPnP mapping, ICE hole punching, and Hibernatable WebSocket signaling." />
   <meta name="theme-color" content="#090a0c" />
@@ -46,8 +46,8 @@
       <div class="hero-copy">
         <h1 id="hero-title">Send files straight<br />through NAT.</h1>
         <p class="hero-lead">
-          Native desktop app and CLI in Go for direct P2P file transfer over QUIC. Auto-discovers LAN and saved peers,
-          punches through NAT, and never relays your files.
+          Native desktop, Android, and CLI apps in Go for direct P2P file transfer over QUIC. Auto-discovers LAN and
+          saved peers, punches through NAT, and never relays your files.
         </p>
 
         <div class="hero-actions">
@@ -70,10 +70,11 @@
                   <button type="button" class="seg-btn" data-os="windows" aria-pressed="true">Windows</button>
                   <button type="button" class="seg-btn" data-os="macos" aria-pressed="false">macOS</button>
                   <button type="button" class="seg-btn" data-os="linux" aria-pressed="false">Linux</button>
+                  <button type="button" class="seg-btn" data-os="android" aria-pressed="false">Android</button>
                 </div>
               </div>
 
-              <div class="dl-group">
+              <div class="dl-group" id="dl-arch-row">
                 <span class="dl-group-label" id="dl-arch-label">Architecture</span>
                 <div class="seg-group" role="group" aria-labelledby="dl-arch-label">
                   <button type="button" class="seg-btn" data-arch="amd64" aria-pressed="true">x64</button>
@@ -358,13 +359,42 @@
         </figure>
       </div>
 
-      <div class="preview-placeholder" data-interface-panel="mobile" hidden>
-        <div class="preview-placeholder-inner">
-          <span class="preview-pill">Coming soon</span>
-          <h3>Android app</h3>
-          <p>Android client is planned, with QR pairing and direct transfers over LAN or cellular. No iOS build for now
-            since I don't have the hardware for it.</p>
-        </div>
+      <div class="preview-grid preview-grid-mobile" data-interface-panel="mobile" hidden>
+        <figure class="preview-card">
+          <div class="preview-frame">
+            <img src="./media/android-send.webp"
+              alt="FTO Android Send screen with queued files, nearby peers, and active transfer progress" width="1344"
+              height="2992" loading="lazy" />
+          </div>
+          <figcaption class="preview-caption">Send</figcaption>
+        </figure>
+
+        <figure class="preview-card">
+          <div class="preview-frame">
+            <img src="./media/android-receive.webp"
+              alt="FTO Android Receive screen with incoming transfer prompt, live progress, and completed file"
+              width="1344" height="2992" loading="lazy" />
+          </div>
+          <figcaption class="preview-caption">Receive</figcaption>
+        </figure>
+
+        <figure class="preview-card">
+          <div class="preview-frame">
+            <img src="./media/android-peers.webp"
+              alt="FTO Android Peers screen with trusted and nearby LAN devices and auto-accept toggles" width="1344"
+              height="2992" loading="lazy" />
+          </div>
+          <figcaption class="preview-caption">Peers</figcaption>
+        </figure>
+
+        <figure class="preview-card">
+          <div class="preview-frame">
+            <img src="./media/android-settings.webp"
+              alt="FTO Android Settings screen with device name, signaling server, and in-app updater" width="1344"
+              height="2992" loading="lazy" />
+          </div>
+          <figcaption class="preview-caption">Settings</figcaption>
+        </figure>
       </div>
     </section>
 
@@ -376,9 +406,10 @@
 
       <dl class="ledger">
         <div class="ledger-row">
-          <dt>Desktop &amp; CLI</dt>
-          <dd>Native desktop GUI (<code>fto-ui</code>) and terminal UI/CLI (<code>fto</code>) share the same
-            background daemon. Platform installers bundle both; standalone binaries stay separate.</dd>
+          <dt>Desktop, Android &amp; CLI</dt>
+          <dd>Native desktop GUI (<code>fto-ui</code>), Android app (<code>APK</code>), and terminal UI/CLI
+            (<code>fto</code>) share the same Go QUIC core. Desktop installers bundle CLI + GUI; Android updates
+            in-app from GitHub Releases.</dd>
         </div>
         <div class="ledger-row">
           <dt>Daemon &amp; discovery</dt>
