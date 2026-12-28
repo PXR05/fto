@@ -83,7 +83,7 @@ type stringListFlag []string
 
 func (s *stringListFlag) String() string { return strings.Join(*s, ",") }
 func (s *stringListFlag) Set(v string) error {
-	for _, part := range strings.Split(v, ",") {
+	for part := range strings.SplitSeq(v, ",") {
 		part = strings.TrimSpace(part)
 		if part != "" {
 			*s = append(*s, part)
@@ -98,6 +98,7 @@ type commonFlagValues struct {
 	noUPnP   bool
 	noLAN    bool
 	noSignal bool
+	noPunch  bool
 }
 
 func registerCommonFlags(fs *flag.FlagSet, cfg *config.Config) *commonFlagValues {
@@ -111,6 +112,7 @@ func registerCommonFlags(fs *flag.FlagSet, cfg *config.Config) *commonFlagValues
 	fs.BoolVar(&cfg.IncludeLoopback, "include-loopback", cfg.IncludeLoopback, "Include loopback candidates (for local testing)")
 	fs.BoolVar(&v.noUPnP, "no-upnp", false, "Disable UPnP/NAT-PMP port mapping fast-path")
 	fs.BoolVar(&v.noLAN, "no-lan", false, "Disable LAN UDP auto-discovery")
+	fs.BoolVar(&v.noPunch, "no-punch", false, "Disable birthday/stride UDP port spraying fallback after ICE fails")
 	return v
 }
 
@@ -129,6 +131,9 @@ func (v *commonFlagValues) apply(cfg *config.Config) {
 	}
 	if v.noSignal {
 		cfg.SignalURL = ""
+	}
+	if v.noPunch {
+		cfg.EnableBirthdayPunch = false
 	}
 }
 

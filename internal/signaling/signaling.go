@@ -87,7 +87,7 @@ func GenerateCode() string {
 	out[4] = '-'
 	var prev byte
 	var b [1]byte
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		var ch byte
 		for {
 			_, _ = rand.Read(b[:])

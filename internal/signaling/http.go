@@ -235,10 +235,7 @@ func (s *SignalServer) Shutdown(ctx context.Context) error {
 }
 
 func (s *SignalServer) sweepLoop() {
-	interval := s.ttl / 2
-	if interval > time.Minute {
-		interval = time.Minute
-	}
+	interval := min(s.ttl/2, time.Minute)
 	if interval < 100*time.Millisecond {
 		interval = 100 * time.Millisecond
 	}

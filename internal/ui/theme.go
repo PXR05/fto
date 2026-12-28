@@ -88,10 +88,7 @@ func AppFrame(subtitle, content, help string, w, h int) string {
 	if w <= 0 {
 		w = 80
 	}
-	contentHeight := h - lipgloss.Height(header) - lipgloss.Height(footer) - 2
-	if contentHeight < 1 {
-		contentHeight = 1
-	}
+	contentHeight := max(h-lipgloss.Height(header)-lipgloss.Height(footer)-2, 1)
 
 	body := lipgloss.NewStyle().
 		Width(w).
@@ -107,10 +104,7 @@ func WrapText(s string, maxWidth int) string {
 	}
 	var b strings.Builder
 	for i := 0; i < len(s); i += maxWidth {
-		end := i + maxWidth
-		if end > len(s) {
-			end = len(s)
-		}
+		end := min(i+maxWidth, len(s))
 		if i > 0 {
 			b.WriteByte('\n')
 		}

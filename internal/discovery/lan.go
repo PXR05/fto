@@ -404,7 +404,7 @@ func broadcastTargets(port int) []*net.UDPAddr {
 				continue
 			}
 			bcast := make(net.IP, 4)
-			for i := 0; i < 4; i++ {
+			for i := range 4 {
 				bcast[i] = ip4[i] | ^ipNet.Mask[i]
 			}
 			add(bcast)

@@ -193,8 +193,25 @@ func (h *PendingHost) acceptOverICE(ctx context.Context, ans *signaling.Answer) 
 		}
 		_ = h.iceAgent.AddRemoteCandidate(cand)
 	}
-	iceConn, err := h.iceAgent.Accept(ctx, ans.Ufrag, ans.Pwd)
+
+	peerSRFLX, hasPeerSRFLX := extractSRFLXAddr(ans.Candidates)
+	_, hasHostSRFLX := extractSRFLXAddr(h.Offer.Candidates)
+	canPunch := h.cfg.EnableBirthdayPunch && hasPeerSRFLX && hasHostSRFLX
+
+	iceCtx := ctx
+	var iceCancel context.CancelFunc
+	if canPunch && h.cfg.ICETimeout > 0 {
+		iceCtx, iceCancel = context.WithTimeout(ctx, h.cfg.ICETimeout)
+	}
+	iceConn, err := h.iceAgent.Accept(iceCtx, ans.Ufrag, ans.Pwd)
+	if iceCancel != nil {
+		iceCancel()
+	}
 	if err != nil {
+		if canPunch && ctx.Err() == nil {
+			_ = h.closeICE()
+			return h.acceptOverBirthday(ctx, peerFP, peerSRFLX)
+		}
 		return nil, fmt.Errorf("ice accept: %w", err)
 	}
 	pt := selectedICEPathType(h.iceAgent)
@@ -214,6 +231,29 @@ func (h *PendingHost) acceptOverICE(ctx context.Context, ans *signaling.Answer) 
 		return nil, fmt.Errorf("quic accept over ice: %w", err)
 	}
 	return NewQUICSession(conn, pt, h.closeAuxiliary, h.closeDirect, ln.Close, tr.Close, pc.Close, h.closeICE), nil
+}
+
+func (h *PendingHost) acceptOverBirthday(ctx context.Context, peerFP []byte, peerSRFLX *net.UDPAddr) (Session, error) {
+	udpConn, _, err := birthdayPunch(ctx, true, h.Offer.Token, peerSRFLX, defaultBirthdayOpts(h.cfg.BirthdayTimeout))
+	if err != nil {
+		return nil, fmt.Errorf("birthday accept: %w", err)
+	}
+	pc := newFilteredPacketConn(udpConn)
+	tr := &quic.Transport{Conn: pc}
+	ln, err := tr.Listen(h.identity.ServerTLSConfig(peerFP), defaultQUICConfig(true, h.cfg.IdleTimeout))
+	if err != nil {
+		_ = tr.Close()
+		_ = pc.Close()
+		return nil, fmt.Errorf("quic listen over punch: %w", err)
+	}
+	conn, err := ln.Accept(ctx)
+	if err != nil {
+		_ = ln.Close()
+		_ = tr.Close()
+		_ = pc.Close()
+		return nil, fmt.Errorf("quic accept over punch: %w", err)
+	}
+	return NewQUICSession(conn, PathBirthdayP2P, h.closeAuxiliary, h.closeDirect, ln.Close, tr.Close, pc.Close), nil
 }
 
 func (h *PendingHost) closeAuxiliary() error {
@@ -302,8 +342,8 @@ func (p *PeerConnector) HostSession(ctx context.Context) (*PendingHost, error) {
 		h.listener = ln
 
 		port := udpConn.LocalAddr().(*net.UDPAddr).Port
-		for _, ip := range signaling.LocalIPs() {
-			directAddrs = append(directAddrs, net.JoinHostPort(ip.String(), strconv.Itoa(port)))
+		for _, entry := range signaling.DirectIPs() {
+			directAddrs = append(directAddrs, net.JoinHostPort(entry.IP.String(), strconv.Itoa(port)))
 		}
 		if p.cfg.IncludeLoopback {
 			directAddrs = append(directAddrs, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
@@ -312,16 +352,14 @@ func (p *PeerConnector) HostSession(ctx context.Context) (*PendingHost, error) {
 		var natLease *nat.Lease
 		var wg sync.WaitGroup
 		if p.cfg.EnableNATMap && p.mapper != nil {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				mapCtx, cancel := context.WithTimeout(ctx, p.cfg.NATMapTimeout)
 				defer cancel()
 				lease, err := p.mapper.Map(mapCtx, "udp", uint16(port), 10*time.Minute)
 				if err == nil && lease != nil {
 					natLease = lease
 				}
-			}()
+			})
 		}
 
 		agent, ufrag, pwd, cands, err := p.gatherICECandidates(ctx)
@@ -502,9 +540,34 @@ func (p *PeerConnector) JoinSession(ctx context.Context, codeOrOffer string, onA
 		_ = agent.AddRemoteCandidate(cand)
 	}
 
-	iceConn, err := agent.Dial(ctx, offer.Ufrag, offer.Pwd)
+	hostSRFLX, hasHostSRFLX := extractSRFLXAddr(offer.Candidates)
+	_, hasLocalSRFLX := extractSRFLXAddr(cands)
+	canPunch := p.cfg.EnableBirthdayPunch && hasHostSRFLX && hasLocalSRFLX
+
+	iceCtx := ctx
+	var iceCancel context.CancelFunc
+	if canPunch && p.cfg.ICETimeout > 0 {
+		iceCtx, iceCancel = context.WithTimeout(ctx, p.cfg.ICETimeout)
+	}
+	iceConn, err := agent.Dial(iceCtx, offer.Ufrag, offer.Pwd)
+	if iceCancel != nil {
+		iceCancel()
+	}
 	if err != nil {
 		_ = agent.Close()
+		if canPunch && ctx.Err() == nil {
+			udpConn, remoteAddr, perr := birthdayPunch(ctx, false, offer.Token, hostSRFLX, defaultBirthdayOpts(p.cfg.BirthdayTimeout))
+			if perr != nil {
+				return nil, "", fmt.Errorf("ice dial (%v) and birthday punch failed: %w", err, perr)
+			}
+			pc := newFilteredPacketConn(udpConn)
+			conn, qerr := quic.Dial(ctx, pc, remoteAddr, cliTLS, defaultQUICConfig(true, p.cfg.IdleTimeout))
+			if qerr != nil {
+				_ = pc.Close()
+				return nil, "", fmt.Errorf("quic dial over punch: %w", qerr)
+			}
+			return NewQUICSession(conn, PathBirthdayP2P, pc.Close), offer.Token, nil
+		}
 		return nil, "", fmt.Errorf("ice dial: %w", err)
 	}
 	pt := selectedICEPathType(agent)
@@ -529,8 +592,21 @@ func (p *PeerConnector) dialDirectRace(ctx context.Context, addrs []string, tlsC
 	ch := make(chan res, len(addrs))
 
 	for _, addr := range addrs {
-		addr := addr
+		delay := time.Duration(0)
+		if classifyDirectAddrString(addr) != PathDirectLAN {
+			delay = 25 * time.Millisecond
+		}
 		go func() {
+			if delay > 0 {
+				t := time.NewTimer(delay)
+				select {
+				case <-raceCtx.Done():
+					t.Stop()
+					ch <- res{err: raceCtx.Err()}
+					return
+				case <-t.C:
+				}
+			}
 			conn, err := quic.DialAddr(raceCtx, addr, tlsConf, defaultQUICConfig(false, p.cfg.IdleTimeout))
 			if err != nil {
 				ch <- res{err: err}
@@ -691,27 +767,29 @@ func classifyDirectAddr(addr net.Addr) PathType {
 	if addr == nil {
 		return PathDirectLAN
 	}
-	host, _, err := net.SplitHostPort(addr.String())
+	return classifyDirectAddrString(addr.String())
+}
+
+func classifyDirectAddrString(raw string) PathType {
+	host, _, err := net.SplitHostPort(raw)
 	if err != nil {
 		return PathDirectLAN
 	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return PathDirectLAN
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
-		return PathDirectLAN
-	}
-
-	if ip4 := ip.To4(); ip4 != nil {
-		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+	if ip := net.ParseIP(host); ip != nil {
+		if signaling.IsOverlayIP(ip) {
+			return PathDirectOverlay
+		}
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
 			return PathDirectLAN
 		}
-		if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
-			return PathDirectLAN
+		if ip4 := ip.To4(); ip4 != nil {
+			if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+				return PathDirectLAN
+			}
 		}
+		return PathDirectUPnP
 	}
-	return PathDirectUPnP
+	return PathDirectLAN
 }
 
 func selectedICEPathType(agent *ice.Agent) PathType {

@@ -268,7 +268,7 @@ func (s *SignalServer) handlePeerWS(w http.ResponseWriter, r *http.Request) {
 	name := r.Header.Get("X-FTO-Device-Name")
 	var addrs []string
 	if rawAddrs := r.Header.Get("X-FTO-Addrs"); rawAddrs != "" {
-		for _, a := range strings.Split(rawAddrs, ",") {
+		for a := range strings.SplitSeq(rawAddrs, ",") {
 			a = strings.TrimSpace(a)
 			if a != "" {
 				addrs = append(addrs, a)

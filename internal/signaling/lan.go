@@ -201,7 +201,7 @@ func broadcastAddrs(port int) []*net.UDPAddr {
 			mask := ipNet.Mask
 			if len(mask) == 4 {
 				bcast := make(net.IP, 4)
-				for i := 0; i < 4; i++ {
+				for i := range 4 {
 					bcast[i] = ip4[i] | ^mask[i]
 				}
 				add(bcast)

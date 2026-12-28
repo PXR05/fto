@@ -272,7 +272,7 @@ func isNewer(latest, current string) bool {
 	if !lOK || !cOK {
 		return false
 	}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if lParts[i] != cParts[i] {
 			return lParts[i] > cParts[i]
 		}

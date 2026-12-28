@@ -26,7 +26,7 @@ type Peer struct {
 	Trusted     bool      `json:"trusted"`
 	AutoAccept  bool      `json:"auto_accept"`
 	AddedAt     time.Time `json:"added_at"`
-	LastSeen    time.Time `json:"last_seen,omitempty"`
+	LastSeen    time.Time `json:"last_seen"`
 }
 
 type Store struct {

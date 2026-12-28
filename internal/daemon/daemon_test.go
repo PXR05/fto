@@ -53,8 +53,7 @@ func TestDaemonPairingAutoAcceptInboxAndRejectUntrusted(t *testing.T) {
 		t.Fatalf("New dB: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	if err := dA.Start(ctx); err != nil {
 		t.Fatalf("dA Start: %v", err)
@@ -214,8 +213,7 @@ func TestDaemonZeroSignalRequestsWhenNoSavedPeers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := d.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -295,8 +293,7 @@ func TestDaemonOnDemandPresenceLookupOnPeersAndSend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	if err := d.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}

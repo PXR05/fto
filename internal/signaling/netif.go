@@ -1,0 +1,171 @@
+package signaling
+
+import (
+	"net"
+	"strings"
+)
+
+const maxDirectIPs = 8
+
+type DirectIPKind int
+
+const (
+	DirectIPLAN DirectIPKind = iota
+	DirectIPOverlayV4
+	DirectIPOverlayV6
+)
+
+type DirectIP struct {
+	IP        net.IP
+	Kind      DirectIPKind
+	Interface string
+}
+
+var virtualBridgePrefixes = []string{
+	"docker",
+	"br-",
+	"veth",
+	"virbr",
+	"vmnet",
+	"vboxnet",
+	"cni",
+	"flannel",
+	"podman",
+	"kube-ipvs",
+	"lxcbr",
+	"lxdbr",
+	"wsl",
+}
+
+var overlayInterfacePrefixes = []string{
+	"tailscale",
+	"wg",
+	"zt",
+	"nebula",
+	"headscale",
+}
+
+func isVirtualBridge(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, p := range virtualBridgePrefixes {
+		if strings.HasPrefix(lower, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isOverlayInterface(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, p := range overlayInterfacePrefixes {
+		if strings.HasPrefix(lower, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func IsOverlayIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		return ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+	}
+	ip16 := ip.To16()
+	if ip16 == nil {
+		return false
+	}
+	return ip16[0]&0xfe == 0xfc
+}
+
+func classifyInterfaceIP(ip net.IP, ifaceName string) (DirectIPKind, bool) {
+	if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return 0, false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		if IsOverlayIP(ip4) || isOverlayInterface(ifaceName) {
+			return DirectIPOverlayV4, true
+		}
+		return DirectIPLAN, true
+	}
+	if IsOverlayIP(ip) || isOverlayInterface(ifaceName) {
+		return DirectIPOverlayV6, true
+	}
+	return 0, false
+}
+
+func rankDirectIPs(entries []DirectIP, limit int) []DirectIP {
+	var lan, ov4, ov6 []DirectIP
+	seen := make(map[string]bool)
+	for _, e := range entries {
+		if e.IP == nil {
+			continue
+		}
+		key := e.IP.String()
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		switch e.Kind {
+		case DirectIPLAN:
+			lan = append(lan, e)
+		case DirectIPOverlayV4:
+			ov4 = append(ov4, e)
+		case DirectIPOverlayV6:
+			ov6 = append(ov6, e)
+		}
+	}
+	out := make([]DirectIP, 0, len(lan)+len(ov4)+len(ov6))
+	for _, group := range [][]DirectIP{lan, ov4, ov6} {
+		for _, e := range group {
+			if limit > 0 && len(out) >= limit {
+				return out
+			}
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func DirectIPs() []DirectIP {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var primary, fallback []DirectIP
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		bridge := isVirtualBridge(iface.Name)
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			kind, ok := classifyInterfaceIP(ipNet.IP, iface.Name)
+			if !ok {
+				continue
+			}
+			ip := ipNet.IP
+			if ip4 := ip.To4(); ip4 != nil {
+				ip = ip4
+			}
+			entry := DirectIP{IP: ip, Kind: kind, Interface: iface.Name}
+			if bridge {
+				fallback = append(fallback, entry)
+			} else {
+				primary = append(primary, entry)
+			}
+		}
+	}
+	if len(primary) == 0 {
+		primary = fallback
+	}
+	return rankDirectIPs(primary, maxDirectIPs)
+}

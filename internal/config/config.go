@@ -16,6 +16,8 @@ const (
 	DefaultNATMapTimeout     = 2 * time.Second
 	DefaultGatherTimeout     = 4 * time.Second
 	DefaultDirectDialTimeout = 2500 * time.Millisecond
+	DefaultICETimeout        = 6 * time.Second
+	DefaultBirthdayTimeout   = 5 * time.Second
 	DefaultIdleTimeout       = 30 * time.Second
 )
 
@@ -30,13 +32,16 @@ type Config struct {
 	STUNServers       []string
 	TURNServers       []string
 	SignalURL         string
-	EnableLAN         bool
-	LANDiscoveryPort  int
-	EnableNATMap      bool
-	NATMapTimeout     time.Duration
-	GatherTimeout     time.Duration
-	DirectDialTimeout time.Duration
-	IdleTimeout       time.Duration
+	EnableLAN           bool
+	LANDiscoveryPort    int
+	EnableNATMap        bool
+	EnableBirthdayPunch bool
+	NATMapTimeout       time.Duration
+	GatherTimeout       time.Duration
+	DirectDialTimeout   time.Duration
+	ICETimeout          time.Duration
+	BirthdayTimeout     time.Duration
+	IdleTimeout         time.Duration
 	OutputDir         string
 	Compress          bool
 	ForceICE          bool
@@ -60,13 +65,16 @@ func Default() Config {
 		ChunkSize:         DefaultChunkSize,
 		STUNServers:       stun,
 		SignalURL:         signalURL,
-		EnableLAN:         true,
-		LANDiscoveryPort:  DefaultLANDiscoveryPort,
-		EnableNATMap:      true,
-		NATMapTimeout:     DefaultNATMapTimeout,
-		GatherTimeout:     DefaultGatherTimeout,
-		DirectDialTimeout: DefaultDirectDialTimeout,
-		IdleTimeout:       DefaultIdleTimeout,
+		EnableLAN:           true,
+		LANDiscoveryPort:    DefaultLANDiscoveryPort,
+		EnableNATMap:        true,
+		EnableBirthdayPunch: true,
+		NATMapTimeout:       DefaultNATMapTimeout,
+		GatherTimeout:       DefaultGatherTimeout,
+		DirectDialTimeout:   DefaultDirectDialTimeout,
+		ICETimeout:          DefaultICETimeout,
+		BirthdayTimeout:     DefaultBirthdayTimeout,
+		IdleTimeout:         DefaultIdleTimeout,
 		OutputDir:         ".",
 	}
 }
@@ -112,6 +120,12 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.DirectDialTimeout == 0 {
 		c.DirectDialTimeout = d.DirectDialTimeout
+	}
+	if c.ICETimeout == 0 {
+		c.ICETimeout = d.ICETimeout
+	}
+	if c.BirthdayTimeout == 0 {
+		c.BirthdayTimeout = d.BirthdayTimeout
 	}
 	if c.IdleTimeout == 0 {
 		c.IdleTimeout = d.IdleTimeout

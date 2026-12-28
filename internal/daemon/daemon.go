@@ -82,10 +82,10 @@ func New(configDir string, cfg config.DaemonConfig) (*Daemon, error) {
 		mapper = nat.DefaultMapper()
 	}
 	return &Daemon{
-		configDir: configDir,
-		cfg:       cfg,
-		identity:  id,
-		store:     store,
+		configDir:        configDir,
+		cfg:              cfg,
+		identity:         id,
+		store:            store,
 		mapper:           mapper,
 		inbox:            make(map[string]*pendingInbox),
 		peerStoreChanged: make(chan struct{}, 1),

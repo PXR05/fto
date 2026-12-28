@@ -49,7 +49,7 @@ type PeerView struct {
 	Trusted     bool      `json:"trusted"`
 	AutoAccept  bool      `json:"auto_accept"`
 	Online      bool      `json:"online"`
-	LastSeen    time.Time `json:"last_seen,omitempty"`
+	LastSeen    time.Time `json:"last_seen"`
 }
 
 type TrustRequest struct {

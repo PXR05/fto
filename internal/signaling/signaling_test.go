@@ -88,7 +88,7 @@ func TestOfferAnswerCodecRoundTrip(t *testing.T) {
 }
 
 func TestGenerateCodeFormatAndNoSimilarAdjacent(t *testing.T) {
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		code := GenerateCode()
 		if len(code) != 9 || code[4] != '-' {
 			t.Fatalf("unexpected code format: %q", code)

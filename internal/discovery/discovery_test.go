@@ -124,8 +124,7 @@ func TestSignalProviderOnDemandOnly(t *testing.T) {
 	defer ts.Close()
 
 	sp := NewSignalProvider(SignalProviderOptions{SignalURL: ts.URL})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	if err := sp.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
