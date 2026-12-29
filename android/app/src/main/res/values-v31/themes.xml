@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.Fto" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/fto_bg</item>
+        <item name="android:statusBarColor">@color/fto_bg</item>
+        <item name="android:navigationBarColor">@color/fto_surface</item>
+        <item name="android:windowSplashScreenBackground">@color/fto_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+    </style>
+</resources>

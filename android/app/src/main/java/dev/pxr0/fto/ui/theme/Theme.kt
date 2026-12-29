@@ -12,6 +12,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -88,9 +89,20 @@ fun FtoBrandMark(size: Dp = 24.dp) {
     ) {
         drawRect(Color(0xFF090A0C))
         val u = this.size.width / 64f
-        drawRect(FtoColors.Ink, Offset(12f * u, 12f * u), Size(40f * u, 8f * u))
-        drawRect(FtoColors.Ink, Offset(12f * u, 20f * u), Size(8f * u, 32f * u))
-        drawRect(FtoColors.Ink, Offset(20f * u, 28f * u), Size(24f * u, 8f * u))
+        val fPath = Path().apply {
+            moveTo(12f * u, 12f * u)
+            lineTo(52f * u, 12f * u)
+            lineTo(52f * u, 20f * u)
+            lineTo(20f * u, 20f * u)
+            lineTo(20f * u, 28f * u)
+            lineTo(44f * u, 28f * u)
+            lineTo(44f * u, 36f * u)
+            lineTo(20f * u, 36f * u)
+            lineTo(20f * u, 52f * u)
+            lineTo(12f * u, 52f * u)
+            close()
+        }
+        drawPath(fPath, Color(0xFFF3F2EE))
         drawRect(FtoColors.Accent, Offset(44f * u, 44f * u), Size(8f * u, 8f * u))
     }
 }
