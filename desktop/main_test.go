@@ -1,6 +1,10 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -94,7 +98,7 @@ func TestSingleInstanceCoalescing300ms(t *testing.T) {
 	gotCh := make(chan []string, 2)
 	stop := startSingleInstanceServer(cfgDir, func(paths []string) {
 		gotCh <- paths
-	})
+	}, nil)
 	defer stop()
 
 	for _, p := range []string{"/tmp/a.txt", "/tmp/b.txt", "/tmp/c.txt"} {
@@ -111,5 +115,42 @@ func TestSingleInstanceCoalescing300ms(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for coalesced batch")
+	}
+}
+
+func TestSingleInstanceFocusExisting(t *testing.T) {
+	cfgDir := t.TempDir()
+	focusCh := make(chan struct{}, 2)
+	stop := startSingleInstanceServer(cfgDir, nil, func() {
+		focusCh <- struct{}{}
+	})
+
+	if !tryForwardToRunningInstance(cfgDir, nil) {
+		t.Fatal("expected focus forward to succeed")
+	}
+	select {
+	case <-focusCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for focus callback")
+	}
+
+	stop()
+	stop() // idempotent cleanup
+
+	if tryForwardToRunningInstance(cfgDir, nil) {
+		t.Fatal("expected focus forward to fail after stop")
+	}
+
+	// Stale ui-ipc.json pointing to an unrelated HTTP server must not match.
+	unrelated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer unrelated.Close()
+	meta, _ := json.Marshal(uiIPCInfo{Addr: unrelated.Listener.Addr().String()})
+	if err := os.WriteFile(uiIPCFile(cfgDir), meta, 0o600); err != nil {
+		t.Fatalf("write stale ui-ipc.json: %v", err)
+	}
+	if tryForwardToRunningInstance(cfgDir, nil) {
+		t.Fatal("expected focus forward to ignore server without X-FTO-UI header")
 	}
 }

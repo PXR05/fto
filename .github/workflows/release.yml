@@ -378,16 +378,16 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleRelease \
+          ./gradlew testFossDebugUnitTest assembleFossRelease \
             -PftoVersionName="${{ needs.build.outputs.version }}" \
             --no-daemon
 
       - name: Stage Android APKs
         run: |
           mkdir -p dist
-          APK_DIR="android/app/build/outputs/apk/release"
+          APK_DIR="android/app/build/outputs/apk/foss/release"
           for abi in arm64-v8a armeabi-v7a x86_64 universal; do
-            SRC="${APK_DIR}/app-${abi}-release.apk"
+            SRC="${APK_DIR}/app-foss-${abi}-release.apk"
             if [ ! -f "$SRC" ]; then
               echo "Expected APK not found: $SRC" >&2
               ls -la "$APK_DIR" >&2

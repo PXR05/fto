@@ -36,9 +36,9 @@ Then run unit tests and build the release APK:
 
 ```bash
 cd android
-./gradlew testDebugUnitTest assembleRelease
+./gradlew testFossDebugUnitTest assembleFossRelease
 ```
 
 ## Release Signing
 
-When no release keystore is configured, `assembleRelease` falls back to debug signing so local and CI APKs can still be installed right away. To sign with your own keystore, set `ANDROID_KEYSTORE_PATH` (or `ANDROID_KEYSTORE_BASE64` in GitHub Actions), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`.
+When no release keystore is configured, `assembleFossRelease` falls back to debug signing so local and CI APKs can still be installed right away. To sign with your own keystore, set `ANDROID_KEYSTORE_PATH` (or `ANDROID_KEYSTORE_BASE64` in GitHub Actions), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`.

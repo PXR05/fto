@@ -85,6 +85,10 @@ def run_suite(runner: TestRunner, *, keep_temp: bool = False) -> None:
             wait_until(lambda: ipc_file.exists(), timeout=10.0, interval=0.2)
             assert proc.poll() is None, f"fto-ui.exe exited early (rc={proc.returncode})"
 
+            second = run_cmd([str(FTO_UI_EXE)], env=env, cwd=REPO_ROOT, timeout=8)
+            assert second.returncode == 0, f"second launch focus forward failed (rc={second.returncode})"
+            assert proc.poll() is None, f"fto-ui.exe exited after second launch (rc={proc.returncode})"
+
             for f in (f1, f2):
                 fwd = run_cmd([str(FTO_UI_EXE), "--send", str(f)], env=env, cwd=REPO_ROOT, timeout=8)
                 assert fwd.returncode == 0, f"--send forward failed (rc={fwd.returncode})"

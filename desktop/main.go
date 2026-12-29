@@ -96,17 +96,23 @@ func tryForwardToRunningInstance(configDir string, paths []string) bool {
 	if err := json.Unmarshal(raw, &info); err != nil || info.Addr == "" {
 		return false
 	}
-	body, _ := json.Marshal(map[string][]string{"paths": paths})
+	endpoint := "/send"
+	payload := map[string][]string{"paths": paths}
+	if len(paths) == 0 {
+		endpoint = "/focus"
+		payload = map[string][]string{}
+	}
+	body, _ := json.Marshal(payload)
 	cli := &http.Client{Timeout: 800 * time.Millisecond}
-	resp, err := cli.Post("http://"+info.Addr+"/send", "application/json", bytes.NewReader(body))
+	resp, err := cli.Post("http://"+info.Addr+endpoint, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return false
 	}
 	_ = resp.Body.Close()
-	return resp.StatusCode >= 200 && resp.StatusCode < 300
+	return resp.StatusCode >= 200 && resp.StatusCode < 300 && resp.Header.Get("X-FTO-UI") == "1"
 }
 
-func startSingleInstanceServer(configDir string, onBatch func([]string)) func() {
+func startSingleInstanceServer(configDir string, onBatch func([]string), onFocus func()) func() {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return func() {}
@@ -137,10 +143,18 @@ func startSingleInstanceServer(configDir string, onBatch func([]string)) func() 
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		w.Header().Set("X-FTO-UI", "1")
 		var payload struct {
 			Paths []string `json:"paths"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if len(payload.Paths) == 0 {
+			if onFocus != nil {
+				onFocus()
+			}
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		mu.Lock()
 		pending = append(pending, payload.Paths...)
 		if timer != nil {
@@ -150,11 +164,25 @@ func startSingleInstanceServer(configDir string, onBatch func([]string)) func() 
 		mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 	})
+	mux.HandleFunc("/focus", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("X-FTO-UI", "1")
+		w.WriteHeader(http.StatusAccepted)
+		if onFocus != nil {
+			onFocus()
+		}
+	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
+	var once sync.Once
 	return func() {
-		_ = srv.Close()
-		_ = os.Remove(uiIPCFile(configDir))
+		once.Do(func() {
+			_ = srv.Close()
+			_ = os.Remove(uiIPCFile(configDir))
+		})
 	}
 }
 
@@ -168,7 +196,7 @@ func main() {
 	}
 
 	initialSendPaths := parseSendArgs(os.Args[1:])
-	if len(initialSendPaths) > 0 && tryForwardToRunningInstance(configDir, initialSendPaths) {
+	if tryForwardToRunningInstance(configDir, initialSendPaths) {
 		return
 	}
 
@@ -189,19 +217,31 @@ func main() {
 		winMu   sync.Mutex
 		mainWin *mygo.Window
 	)
-	stopIPC := startSingleInstanceServer(configDir, func(paths []string) {
-		appUI.AddIncomingPaths(paths)
+	showMainWindow := func() {
 		winMu.Lock()
 		w := mainWin
 		winMu.Unlock()
 		if w != nil {
+			if w.IsMinimized() {
+				w.Restore()
+			}
 			w.Show()
 			w.Focus()
+			mygo.App.Focus()
 		}
+	}
+	stopIPC := startSingleInstanceServer(configDir, func(paths []string) {
+		appUI.AddIncomingPaths(paths)
+		showMainWindow()
+	}, showMainWindow)
+
+	mygo.App.OnActivate(func(_ bool) {
+		showMainWindow()
 	})
 
 	var quitting atomic.Bool
 	appUI.SetRelaunchFunc(func() {
+		stopIPC()
 		exe, err := os.Executable()
 		if err == nil && exe != "" {
 			cmd := exec.Command(exe)
@@ -248,8 +288,7 @@ func main() {
 				Body:  body,
 			})
 			n.OnClick(func() {
-				win.Show()
-				win.Focus()
+				showMainWindow()
 			})
 			n.Show()
 		})
@@ -258,8 +297,7 @@ func main() {
 			{
 				Label: meta.openLabel,
 				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-					win.Show()
-					win.Focus()
+					showMainWindow()
 				},
 			},
 			mygo.Separator(),
