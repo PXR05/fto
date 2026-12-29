@@ -68,6 +68,14 @@ fun SettingsScreen(
     hasSavedPeers: Boolean,
     settings: DaemonSettings,
     updateState: UpdateState,
+    backgroundListenerEnabled: Boolean = false,
+    trustedSsids: List<String> = emptyList(),
+    pushStatus: String = "Not registered",
+    offlineProximityEnabled: Boolean = false,
+    onSetBackgroundListener: (Boolean) -> Unit = {},
+    onAddTrustedSsid: (String) -> Unit = {},
+    onRemoveTrustedSsid: (String) -> Unit = {},
+    onSetOfflineProximity: (Boolean) -> Unit = {},
     onRetrySignal: () -> Unit,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: (ReleaseInfo) -> Unit,
@@ -79,6 +87,7 @@ fun SettingsScreen(
     var signalUrl by remember { mutableStateOf(settings.signalUrl) }
     var discoverable by remember { mutableStateOf(settings.discoverable) }
     var enableLan by remember { mutableStateOf(settings.enableLan) }
+    var newSsid by remember { mutableStateOf("") }
 
     LaunchedEffect(settings) {
         deviceName = settings.deviceName
@@ -222,6 +231,99 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(12.dp))
             FtoToggleRow("LAN discovery", enableLan) { enableLan = it }
             FtoToggleRow("Discoverable", discoverable) { discoverable = it }
+
+            Spacer(modifier = Modifier.height(24.dp))
+            FtoDivider()
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Text(
+                text = "Background reachability",
+                fontFamily = FontSatoshi,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = FtoColors.Ink
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            FtoToggleRow("Background listener", backgroundListenerEnabled, onSetBackgroundListener)
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Push wake-up",
+                    fontFamily = FontSatoshi,
+                    fontSize = 14.sp,
+                    color = FtoColors.Muted
+                )
+                Text(
+                    text = pushStatus,
+                    fontFamily = FontMono,
+                    fontSize = 11.sp,
+                    color = FtoColors.Dim
+                )
+            }
+            if (backgroundListenerEnabled) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        FtoTextField(
+                            value = newSsid,
+                            onValueChange = { newSsid = it },
+                            placeholder = "Trusted Wi-Fi SSID"
+                        )
+                    }
+                    FtoSecondaryButton(
+                        text = "Add",
+                        onClick = {
+                            if (newSsid.isNotBlank()) {
+                                onAddTrustedSsid(newSsid)
+                                newSsid = ""
+                            }
+                        },
+                        height = 44.dp
+                    )
+                }
+                trustedSsids.forEach { ssid ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = ssid,
+                            fontFamily = FontMono,
+                            fontSize = 12.sp,
+                            color = FtoColors.Ink
+                        )
+                        FtoSecondaryButton(
+                            text = "Remove",
+                            onClick = { onRemoveTrustedSsid(ssid) },
+                            height = 32.dp
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+            FtoDivider()
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Text(
+                text = "Offline proximity",
+                fontFamily = FontSatoshi,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = FtoColors.Ink
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            FtoToggleRow("Offline proximity (BLE & Wi-Fi Direct)", offlineProximityEnabled, onSetOfflineProximity)
 
             Spacer(modifier = Modifier.height(24.dp))
             FtoDivider()

@@ -207,3 +207,51 @@ test("POST/GET /sessions/:code/offer and answer lifecycle", async () => {
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), answer);
 });
+
+test("POST/DELETE /v1/push/register validates auth and blocks SSRF endpoints", async () => {
+  const alice = await generateIdentity();
+  const headers = await authHeaders(alice);
+
+  let res = await fetch(`${BASE}/v1/push/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "unifiedpush", endpoint: "https://ntfy.sh/fto-test" }),
+  });
+  assert.equal(res.status, 401);
+
+  for (const badUrl of [
+    "http://ntfy.sh/fto-test",
+    "https://127.0.0.1/hook",
+    "https://10.0.0.1/hook",
+    "https://192.168.1.1/hook",
+    "https://169.254.169.254/latest/meta-data",
+    "https://localhost/hook",
+    "https://[::1]/hook",
+  ]) {
+    res = await fetch(`${BASE}/v1/push/register`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "unifiedpush", endpoint: badUrl }),
+    });
+    assert.equal(res.status, 400, `expected 400 for ${badUrl}, got ${res.status}`);
+  }
+
+  res = await fetch(`${BASE}/v1/push/register`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: "unifiedpush", endpoint: "https://ntfy.sh/fto-e2e-test-topic" }),
+  });
+  assert.equal(res.status, 200);
+
+  res = await fetch(`${BASE}/v1/push/register`, {
+    method: "DELETE",
+    headers: { "X-FTO-Peer-ID": alice.peerId },
+  });
+  assert.equal(res.status, 401);
+
+  res = await fetch(`${BASE}/v1/push/register`, {
+    method: "DELETE",
+    headers,
+  });
+  assert.equal(res.status, 204);
+});

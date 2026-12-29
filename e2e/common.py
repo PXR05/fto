@@ -21,7 +21,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 FTO_EXE = REPO_ROOT / "fto.exe"
 FTO_UI_EXE = REPO_ROOT / "fto-ui.exe"
 ANDROID_DIR = REPO_ROOT / "android"
-ANDROID_APK = ANDROID_DIR / "app" / "build" / "outputs" / "apk" / "debug" / "app-universal-debug.apk"
+ANDROID_APK_FOSS = ANDROID_DIR / "app" / "build" / "outputs" / "apk" / "foss" / "debug" / "app-foss-universal-debug.apk"
+ANDROID_APK = ANDROID_APK_FOSS if ANDROID_APK_FOSS.exists() else ANDROID_DIR / "app" / "build" / "outputs" / "apk" / "debug" / "app-universal-debug.apk"
 ANDROID_PKG = "dev.pxr0.fto.debug"
 ANDROID_MAIN_ACTIVITY = f"{ANDROID_PKG}/dev.pxr0.fto.MainActivity"
 ANDROID_SHARE_ACTIVITY = f"{ANDROID_PKG}/dev.pxr0.fto.ShareActivity"
@@ -32,6 +33,7 @@ LOGCAT_NOISE_PATTERNS = (
     "ashmem",
     "FramePredict",
     "FrameInsert",
+    "FrameEvents",
     "avc:  denied",
     "ActivityThread: invoke error",
     "ProfileInstaller",

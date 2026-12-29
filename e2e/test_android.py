@@ -41,13 +41,13 @@ def run_suite(runner: TestRunner, *, serial: str | None = None, build: bool = Fa
             )
             gradlew = str(ANDROID_DIR / "gradlew.bat")
             run_cmd(
-                [gradlew, "testDebugUnitTest", "assembleDebug", "--console=plain"],
+                [gradlew, "testFossDebugUnitTest", "assembleFossDebug", "--console=plain"],
                 cwd=ANDROID_DIR,
                 timeout=240,
                 check=True,
             )
             adb.install(ANDROID_APK)
-            return "AAR + unit tests + debug APK installed"
+            return "AAR + unit tests + FOSS debug APK installed"
 
         if not runner.run(suite, "android_build_and_install", build_and_install):
             return
@@ -78,6 +78,24 @@ def run_suite(runner: TestRunner, *, serial: str | None = None, build: bool = Fa
         return "only ShareActivity handles SEND & SEND_MULTIPLE"
 
     runner.run(suite, "android_manifest_share_targets", test_manifest_share_targets)
+
+    def test_manifest_phase7_phase8() -> str:
+        out = adb.shell(f"dumpsys package {ANDROID_PKG}", timeout=20)
+        for perm in (
+            "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
+            "android.permission.CHANGE_NETWORK_STATE",
+            "android.permission.BLUETOOTH_ADVERTISE",
+            "android.permission.BLUETOOTH_SCAN",
+            "android.permission.BLUETOOTH_CONNECT",
+            "android.permission.NEARBY_WIFI_DEVICES",
+        ):
+            assert perm in out, f"missing permission {perm}"
+        assert "UnifiedPushReceiver" in out, "UnifiedPushReceiver not registered"
+        assert "org.unifiedpush.android.connector.MESSAGE" in out, "UnifiedPush MESSAGE filter missing"
+        assert "com.google.firebase" not in out.lower(), "FOSS build must not contain Firebase/GMS"
+        return "connectedDevice, UnifiedPush, BLE & Wi-Fi Direct manifest OK (0 GMS)"
+
+    runner.run(suite, "android_manifest_phase7_phase8", test_manifest_phase7_phase8)
 
     def test_shortcut_registration() -> str:
         out = adb.shell("dumpsys shortcut", timeout=20)
@@ -124,6 +142,43 @@ def run_suite(runner: TestRunner, *, serial: str | None = None, build: bool = Fa
         return f"signal indicator={found!r}"
 
     runner.run(suite, "android_settings_signal_status", test_settings_signal_status)
+
+    def test_settings_reachability_and_proximity() -> str:
+        def find_sections() -> bool:
+            root = adb.dump_ui_xml()
+            texts = " | ".join(adb.list_texts(root))
+            return "Background reachability" in texts or "Offline proximity" in texts
+
+        if not find_sections():
+            adb.shell("input swipe 540 1700 540 600 300")
+            time.sleep(0.5)
+        wait_until(find_sections, timeout=8, interval=0.5)
+        return "Background reachability & Offline proximity rendered"
+
+    runner.run(suite, "android_settings_reachability_and_proximity", test_settings_reachability_and_proximity)
+
+    def test_doze_wakeup_smoke() -> str:
+        try:
+            adb.shell("dumpsys deviceidle force-idle", timeout=10)
+            time.sleep(0.5)
+            out = adb.shell(
+                f"am broadcast -a org.unifiedpush.android.connector.MESSAGE "
+                f"-n {ANDROID_PKG}/dev.pxr0.fto.push.UnifiedPushReceiver "
+                f"--es message '{{\"v\":1,\"t\":\"wake\"}}'",
+                timeout=15,
+            )
+            assert "Broadcast completed" in out, f"wake broadcast failed: {out}"
+            time.sleep(1.5)
+            assert adb.pidof(ANDROID_PKG), "app died during Doze wake-up smoke"
+            bad = adb.audit_logcat(ANDROID_PKG)
+            assert not any("ForegroundServiceStartNotAllowedException" in ln for ln in bad), (
+                "uncaught ForegroundServiceStartNotAllowedException"
+            )
+            return "Doze wake broadcast handled without crash"
+        finally:
+            adb.shell("dumpsys deviceidle unforce", timeout=10)
+
+    runner.run(suite, "android_doze_wakeup_smoke", test_doze_wakeup_smoke)
 
     def test_logcat_audit() -> str:
         bad = adb.audit_logcat(ANDROID_PKG)

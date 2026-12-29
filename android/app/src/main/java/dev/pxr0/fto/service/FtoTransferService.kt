@@ -9,9 +9,15 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.pxr0.fto.MainActivity
@@ -31,6 +37,13 @@ import kotlinx.coroutines.launch
 class FtoTransferService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var ssidCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var listenerMode = false
+    @Volatile
+    private var wakeupMode = false
+    @Volatile
+    private var onTrustedWifi = true
     private lateinit var nm: NotificationManager
     override fun onCreate() {
         super.onCreate()
@@ -38,11 +51,30 @@ class FtoTransferService : Service() {
         nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureChannels()
         acquireMulticastLock()
-        startAsForeground(buildIdleNotification("Starting transfer service"))
+        startAsForeground(buildIdleNotification("Starting transfer service"), preferConnectedDevice = false)
+        registerSsidWatcher()
         observeTransfers()
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_START_LISTENER -> {
+                listenerMode = true
+                wakeupMode = false
+                startAsForeground(
+                    buildIdleNotification(listenerSubtitle()),
+                    preferConnectedDevice = true
+                )
+            }
+            ACTION_STOP_LISTENER -> {
+                listenerMode = false
+            }
+            ACTION_WAKEUP -> {
+                wakeupMode = true
+                startAsForeground(
+                    buildIdleNotification("Checking for incoming transfers"),
+                    preferConnectedDevice = true
+                )
+            }
             ACTION_CANCEL_TRANSFER -> {
                 val id = intent.getStringExtra(EXTRA_TRANSFER_ID).orEmpty()
                 if (id.isNotEmpty()) {
@@ -71,6 +103,7 @@ class FtoTransferService : Service() {
     }
     override fun onDestroy() {
         isRunning = false
+        unregisterSsidWatcher()
         scope.cancel()
         releaseMulticastLock()
         super.onDestroy()
@@ -121,6 +154,18 @@ class FtoTransferService : Service() {
                             buildIdleNotification("Incoming file from ${inbox.first().peerName}")
                         )
                     }
+                    listenerMode -> {
+                        nm.notify(
+                            TRANSFER_NOTIFICATION_ID,
+                            buildIdleNotification(listenerSubtitle())
+                        )
+                    }
+                    wakeupMode -> {
+                        nm.notify(
+                            TRANSFER_NOTIFICATION_ID,
+                            buildIdleNotification("Waiting for wake transfer")
+                        )
+                    }
                     else -> {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
@@ -129,15 +174,83 @@ class FtoTransferService : Service() {
             }
         }
     }
-    private fun startAsForeground(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                TRANSFER_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
+    private fun listenerSubtitle(): String {
+        val repo = FtoRepository.get(applicationContext)
+        val allow = repo.trustedSsids.value
+        return when {
+            allow.isEmpty() -> "Ready to receive"
+            onTrustedWifi -> "Ready to receive on trusted Wi-Fi"
+            else -> "Paused outside trusted Wi-Fi"
+        }
+    }
+    private fun registerSsidWatcher() {
+        if (ssidCallback != null) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = updateTrustedWifiState(cm, network)
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                updateTrustedWifiState(cm, network, caps)
+            }
+            override fun onLost(network: Network) {
+                onTrustedWifi = FtoRepository.get(applicationContext).trustedSsids.value.isEmpty()
+                if (listenerMode) {
+                    nm.notify(TRANSFER_NOTIFICATION_ID, buildIdleNotification(listenerSubtitle()))
+                }
+            }
+        }
+        runCatching {
+            cm.registerNetworkCallback(req, cb)
+            ssidCallback = cb
+        }
+    }
+    private fun unregisterSsidWatcher() {
+        val cb = ssidCallback ?: return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        runCatching { cm?.unregisterNetworkCallback(cb) }
+        ssidCallback = null
+    }
+    private fun updateTrustedWifiState(
+        cm: ConnectivityManager,
+        network: Network,
+        caps: NetworkCapabilities? = null
+    ) {
+        val allow = FtoRepository.get(applicationContext).trustedSsids.value
+        if (allow.isEmpty()) {
+            onTrustedWifi = true
+            return
+        }
+        val nc = caps ?: cm.getNetworkCapabilities(network)
+        val wifiInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            nc?.transportInfo as? WifiInfo
         } else {
-            startForeground(TRANSFER_NOTIFICATION_ID, notification)
+            @Suppress("DEPRECATION")
+            (applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo
+        }
+        val rawSsid = wifiInfo?.ssid?.trim()?.removePrefix("\"")?.removeSuffix("\"").orEmpty()
+        val matched = rawSsid.isNotBlank() && allow.any { it.equals(rawSsid, ignoreCase = true) }
+        onTrustedWifi = matched
+        if (listenerMode) {
+            nm.notify(TRANSFER_NOTIFICATION_ID, buildIdleNotification(listenerSubtitle()))
+        }
+    }
+    private fun startAsForeground(notification: Notification, preferConnectedDevice: Boolean) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val fgsType = if (preferConnectedDevice) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                }
+                startForeground(TRANSFER_NOTIFICATION_ID, notification, fgsType)
+            } else {
+                startForeground(TRANSFER_NOTIFICATION_ID, notification)
+            }
+        }.onFailure {
+            Log.w(TAG, "startForeground failed; posting fallback notification", it)
+            showWakeupFallbackNotification(applicationContext)
         }
     }
     private fun buildProgressNotification(t: TransferProgress): Notification {
@@ -257,13 +370,18 @@ class FtoTransferService : Service() {
         }
     }
     companion object {
+        private const val TAG = "FtoTransferService"
         private const val CHANNEL_TRANSFERS = "fto_transfers"
         private const val CHANNEL_INBOX = "fto_inbox"
         private const val CHANNEL_COMPLETE = "fto_complete_v2"
         private const val CHANNEL_TRUST = "fto_trust"
         private const val TRANSFER_NOTIFICATION_ID = 1001
         private const val INBOX_NOTIFICATION_ID = 1002
+        private const val WAKEUP_NOTIFICATION_ID = 1003
         const val ACTION_START = "dev.pxr0.fto.action.START"
+        const val ACTION_START_LISTENER = "dev.pxr0.fto.action.START_LISTENER"
+        const val ACTION_STOP_LISTENER = "dev.pxr0.fto.action.STOP_LISTENER"
+        const val ACTION_WAKEUP = "dev.pxr0.fto.action.WAKEUP"
         const val ACTION_CANCEL_TRANSFER = "dev.pxr0.fto.action.CANCEL_TRANSFER"
         const val ACTION_ACCEPT_INBOX = "dev.pxr0.fto.action.ACCEPT_INBOX"
         const val ACTION_REJECT_INBOX = "dev.pxr0.fto.action.REJECT_INBOX"
@@ -278,6 +396,56 @@ class FtoTransferService : Service() {
                 action = ACTION_START
             }
             runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure {
+                    Log.w(TAG, "ensureRunning blocked", it)
+                    showWakeupFallbackNotification(context)
+                }
+        }
+
+        fun setListenerMode(context: Context, enabled: Boolean) {
+            val intent = Intent(context, FtoTransferService::class.java).apply {
+                action = if (enabled) ACTION_START_LISTENER else ACTION_STOP_LISTENER
+            }
+            if (enabled) {
+                runCatching { ContextCompat.startForegroundService(context, intent) }
+                    .onFailure {
+                        Log.w(TAG, "startListener blocked", it)
+                        showWakeupFallbackNotification(context)
+                    }
+            } else if (isRunning) {
+                runCatching { context.startService(intent) }
+            }
+        }
+
+        fun startWakeup(context: Context) {
+            val intent = Intent(context, FtoTransferService::class.java).apply {
+                action = ACTION_WAKEUP
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun showWakeupFallbackNotification(context: Context) {
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                ensureChannelsFor(nm)
+                val openIntent = PendingIntent.getActivity(
+                    context,
+                    WAKEUP_NOTIFICATION_ID,
+                    Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val notif = NotificationCompat.Builder(context, CHANNEL_INBOX)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle("Incoming transfer")
+                    .setContentText("Tap to open FTO and receive")
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .setContentIntent(openIntent)
+                    .build()
+                nm.notify(WAKEUP_NOTIFICATION_ID, notif)
+            }
         }
 
         fun ensureChannelsFor(nm: NotificationManager) {

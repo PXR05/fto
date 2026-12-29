@@ -9,6 +9,8 @@ REQUIRED_TESTS = (
     "TestTrack2ContentAwareOptimisticAnd0RTTFallback",
     "TestTrack2DirectQUICTrustNoSignaler",
     "TestSingleInstanceCoalescing300ms",
+    "TestComputeBLEBeaconRotationAndSkew",
+    "TestClassifyP2PAndRejectLinkLocal",
 )
 
 

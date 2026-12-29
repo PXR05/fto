@@ -4,6 +4,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import dev.pxr0.fto.ble.BleProximityManager
+import dev.pxr0.fto.p2p.WifiDirectManager
 import dev.pxr0.fto.service.FtoTransferService
 import dev.pxr0.fto.util.isSafeWebUrl
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +60,17 @@ class FtoRepository private constructor(private val context: Context) {
     val notice: StateFlow<String?> = _notice.asStateFlow()
     private val _pendingSharedText = MutableStateFlow<String?>(null)
     val pendingSharedText: StateFlow<String?> = _pendingSharedText.asStateFlow()
+    private val prefs by lazy { context.getSharedPreferences("fto_prefs", Context.MODE_PRIVATE) }
+    private var bleManager: BleProximityManager? = null
+    private var wifiDirectManager: WifiDirectManager? = null
+    private val _backgroundListenerEnabled = MutableStateFlow(false)
+    val backgroundListenerEnabled: StateFlow<Boolean> = _backgroundListenerEnabled.asStateFlow()
+    private val _trustedSsids = MutableStateFlow<List<String>>(emptyList())
+    val trustedSsids: StateFlow<List<String>> = _trustedSsids.asStateFlow()
+    private val _pushStatus = MutableStateFlow("Not registered")
+    val pushStatus: StateFlow<String> = _pushStatus.asStateFlow()
+    private val _offlineProximityEnabled = MutableStateFlow(false)
+    val offlineProximityEnabled: StateFlow<Boolean> = _offlineProximityEnabled.asStateFlow()
     private val _requestedTab = MutableStateFlow<Int?>(null)
     val requestedTab: StateFlow<Int?> = _requestedTab.asStateFlow()
     @Volatile
@@ -100,6 +113,7 @@ class FtoRepository private constructor(private val context: Context) {
     }
     private fun startEngineInternal() {
         try {
+            loadReachabilityPrefs()
             val configDir = File(context.filesDir, "fto").apply { mkdirs() }
             val stagingDir = File(context.cacheDir, "fto-staging").apply { mkdirs() }
             val defaultConfig = JSONObject().apply {
@@ -122,9 +136,122 @@ class FtoRepository private constructor(private val context: Context) {
             net.start()
             eng.start()
             refreshSnapshot(eng)
+            initProximityManagers(eng)
+            if (_backgroundListenerEnabled.value) {
+                FtoTransferService.setListenerMode(context, true)
+            }
+            if (_offlineProximityEnabled.value) {
+                bleManager?.start()
+            }
+            val savedPush = prefs.getString("push_endpoint", "").orEmpty()
+            val savedProvider = prefs.getString("push_provider", "unifiedpush").orEmpty()
+            if (savedPush.isNotBlank()) {
+                _pushStatus.value = "UnifiedPush active"
+                runCatching { eng.registerPushEndpoint(savedProvider, savedPush) }
+            }
         } catch (t: Throwable) {
             _notice.value = "Engine start failed: ${t.message}"
         }
+    }
+
+    private fun loadReachabilityPrefs() {
+        _backgroundListenerEnabled.value = prefs.getBoolean("bg_listener", false)
+        _offlineProximityEnabled.value = prefs.getBoolean("offline_proximity", false)
+        val rawSsids = prefs.getString("trusted_ssids", "").orEmpty()
+        _trustedSsids.value = rawSsids.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    private fun initProximityManagers(eng: Engine) {
+        if (wifiDirectManager == null) {
+            wifiDirectManager = WifiDirectManager(
+                context = context,
+                onEndpointReady = { ip, port ->
+                    networkProvider?.pushSnapshot()
+                    val fp = _peers.value.firstOrNull { it.trusted }?.fingerprint.orEmpty()
+                    if (fp.isNotBlank()) {
+                        runCatching { eng.injectDiscoveredEndpoint(fp, ip, port.toLong(), "p2p") }
+                    }
+                },
+                onNetworkChanged = { networkProvider?.pushSnapshot() }
+            )
+        }
+        if (bleManager == null) {
+            bleManager = BleProximityManager(
+                context = context,
+                beaconHexProvider = { runCatching { eng.currentBLEBeaconHex() }.getOrDefault("") },
+                beaconMatcher = { hex -> runCatching { eng.matchBLEBeacon(hex) }.getOrDefault("") },
+                onPeerMatched = { peerFp ->
+                    if (peerFp.isNotBlank()) {
+                        _notice.value = "Nearby peer detected via BLE"
+                    }
+                }
+            )
+        }
+    }
+
+    fun setBackgroundListenerEnabled(enabled: Boolean) {
+        _backgroundListenerEnabled.value = enabled
+        prefs.edit().putBoolean("bg_listener", enabled).apply()
+        FtoTransferService.setListenerMode(context, enabled)
+    }
+
+    fun addTrustedSsid(ssid: String) {
+        val clean = ssid.trim()
+        if (clean.isEmpty()) return
+        val next = (_trustedSsids.value + clean).distinctBy { it.lowercase() }
+        _trustedSsids.value = next
+        prefs.edit().putString("trusted_ssids", next.joinToString("\n")).apply()
+    }
+
+    fun removeTrustedSsid(ssid: String) {
+        val next = _trustedSsids.value.filterNot { it.equals(ssid, ignoreCase = true) }
+        _trustedSsids.value = next
+        prefs.edit().putString("trusted_ssids", next.joinToString("\n")).apply()
+    }
+
+    fun setOfflineProximityEnabled(enabled: Boolean) {
+        _offlineProximityEnabled.value = enabled
+        prefs.edit().putBoolean("offline_proximity", enabled).apply()
+        if (enabled) {
+            bleManager?.start()
+        } else {
+            bleManager?.stop()
+            wifiDirectManager?.teardownGroup()
+        }
+    }
+
+    fun onPushEndpointUpdated(provider: String, endpoint: String) {
+        prefs.edit()
+            .putString("push_provider", provider)
+            .putString("push_endpoint", endpoint)
+            .apply()
+        _pushStatus.value = "UnifiedPush active"
+        scope.launch {
+            val eng = engine ?: return@launch
+            runCatching { eng.registerPushEndpoint(provider, endpoint) }
+                .onFailure { _pushStatus.value = "UnifiedPush sync pending" }
+        }
+    }
+
+    fun onPushRegistrationFailed() {
+        _pushStatus.value = "No UnifiedPush distributor"
+    }
+
+    fun onPushUnregistered() {
+        prefs.edit().remove("push_endpoint").apply()
+        _pushStatus.value = "Not registered"
+        scope.launch {
+            val eng = engine ?: return@launch
+            runCatching { eng.unregisterPushEndpoint() }
+        }
+    }
+
+    suspend fun wakeAndWait(idleTimeoutSec: Int) {
+        val eng = engine ?: run {
+            startEngineInternal()
+            engine
+        } ?: return
+        runCatching { eng.wakeAndWait(idleTimeoutSec.toLong()) }
     }
     private fun refreshSnapshot(eng: Engine) {
         _status.value = FtoJson.parseStatus(eng.statusJSON())

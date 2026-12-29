@@ -95,3 +95,28 @@ func TestSetDirectIPsProvider(t *testing.T) {
 		t.Fatalf("unexpected ranking order: %+v", got)
 	}
 }
+
+func TestClassifyP2PAndRejectLinkLocal(t *testing.T) {
+	if kind, ok := classifyInterfaceIP(net.ParseIP("192.168.49.1"), "p2p-wlan0-0"); !ok || kind != NetP2P {
+		t.Fatalf("expected p2p-wlan0-0 192.168.49.1 to be NetP2P, got %v %v", kind, ok)
+	}
+	if kind, ok := classifyInterfaceIP(net.ParseIP("192.168.49.42"), "wlan0"); !ok || kind != NetP2P {
+		t.Fatalf("expected 192.168.49.42 to be NetP2P, got %v %v", kind, ok)
+	}
+	if kind, ok := classifyInterfaceIP(net.ParseIP("192.168.137.1"), "Microsoft Wi-Fi Direct Virtual Adapter"); !ok || kind != NetP2P {
+		t.Fatalf("expected Windows Wi-Fi Direct adapter to be NetP2P, got %v %v", kind, ok)
+	}
+	if _, ok := classifyInterfaceIP(net.ParseIP("169.254.10.20"), "p2p0"); ok {
+		t.Fatal("link-local IPv4 must be rejected even on p2p interface")
+	}
+	if _, ok := classifyInterfaceIP(net.ParseIP("fe80::1"), "p2p-wlan0-0"); ok {
+		t.Fatal("link-local IPv6 must be rejected even on p2p interface")
+	}
+	ranked := rankDirectIPs([]DirectIP{
+		{IP: net.ParseIP("10.0.0.5"), Kind: DirectIPLAN, Interface: "wlan0"},
+		{IP: net.ParseIP("192.168.49.1"), Kind: DirectIPP2P, Interface: "p2p-wlan0-0"},
+	}, 8)
+	if len(ranked) != 2 || ranked[0].Kind != DirectIPP2P {
+		t.Fatalf("expected DirectIPP2P ranked first, got %+v", ranked)
+	}
+}

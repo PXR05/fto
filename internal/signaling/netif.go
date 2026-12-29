@@ -25,6 +25,8 @@ const (
 	DirectIPLAN DirectIPKind = iota
 	DirectIPOverlayV4
 	DirectIPOverlayV6
+	DirectIPP2P
+	NetP2P = DirectIPP2P
 )
 
 type DirectIP struct {
@@ -77,6 +79,35 @@ func isOverlayInterface(name string) bool {
 	return false
 }
 
+var p2pInterfacePrefixes = []string{
+	"p2p-",
+	"p2p0",
+	"microsoft wi-fi direct",
+	"wi-fi direct",
+	"wfd",
+}
+
+func isP2PInterface(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, p := range p2pInterfacePrefixes {
+		if strings.HasPrefix(lower, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func IsP2PIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	return ip4[0] == 192 && ip4[1] == 168 && ip4[2] == 49
+}
+
 func IsOverlayIP(ip net.IP) bool {
 	if ip == nil {
 		return false
@@ -96,6 +127,9 @@ func classifyInterfaceIP(ip net.IP, ifaceName string) (DirectIPKind, bool) {
 		return 0, false
 	}
 	if ip4 := ip.To4(); ip4 != nil {
+		if IsP2PIP(ip4) || isP2PInterface(ifaceName) {
+			return DirectIPP2P, true
+		}
 		if IsOverlayIP(ip4) || isOverlayInterface(ifaceName) {
 			return DirectIPOverlayV4, true
 		}
@@ -108,7 +142,7 @@ func classifyInterfaceIP(ip net.IP, ifaceName string) (DirectIPKind, bool) {
 }
 
 func rankDirectIPs(entries []DirectIP, limit int) []DirectIP {
-	var lan, ov4, ov6 []DirectIP
+	var p2p, lan, ov4, ov6 []DirectIP
 	seen := make(map[string]bool)
 	for _, e := range entries {
 		if e.IP == nil {
@@ -120,6 +154,8 @@ func rankDirectIPs(entries []DirectIP, limit int) []DirectIP {
 		}
 		seen[key] = true
 		switch e.Kind {
+		case DirectIPP2P:
+			p2p = append(p2p, e)
 		case DirectIPLAN:
 			lan = append(lan, e)
 		case DirectIPOverlayV4:
@@ -128,8 +164,8 @@ func rankDirectIPs(entries []DirectIP, limit int) []DirectIP {
 			ov6 = append(ov6, e)
 		}
 	}
-	out := make([]DirectIP, 0, len(lan)+len(ov4)+len(ov6))
-	for _, group := range [][]DirectIP{lan, ov4, ov6} {
+	out := make([]DirectIP, 0, len(p2p)+len(lan)+len(ov4)+len(ov6))
+	for _, group := range [][]DirectIP{p2p, lan, ov4, ov6} {
 		for _, e := range group {
 			if limit > 0 && len(out) >= limit {
 				return out

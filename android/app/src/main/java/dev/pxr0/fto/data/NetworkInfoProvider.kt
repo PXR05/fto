@@ -70,8 +70,14 @@ class NetworkInfoProvider(
             val rawIp = addr.hostAddress?.substringBefore('%') ?: return null
             if (addr is Inet4Address) {
                 val b = addr.address
+                val isP2p = isP2pIface(ifaceName) ||
+                    ((b[0].toInt() and 0xFF) == 192 && (b[1].toInt() and 0xFF) == 168 && (b[2].toInt() and 0xFF) == 49)
                 val isCgnat = (b[0].toInt() and 0xFF) == 100 && (b[1].toInt() and 0xFF) in 64..127
-                val kind = if (isVpn || isCgnat || isOverlayIface(ifaceName)) "overlay_v4" else "lan"
+                val kind = when {
+                    isP2p -> "p2p"
+                    isVpn || isCgnat || isOverlayIface(ifaceName) -> "overlay_v4"
+                    else -> "lan"
+                }
                 return LocalInterfaceInfo(ip = rawIp, kind = kind, iface = ifaceName)
             }
             if (addr is Inet6Address) {
@@ -83,6 +89,11 @@ class NetworkInfoProvider(
             }
             return null
         }
+        private fun isP2pIface(name: String): Boolean {
+            val lower = name.lowercase()
+            return lower.startsWith("p2p-") || lower == "p2p0" || lower.startsWith("wfd")
+        }
+
         private fun isOverlayIface(name: String): Boolean {
             val lower = name.lowercase()
             return lower.startsWith("tun") ||

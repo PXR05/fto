@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"fto/internal/config"
 	"fto/internal/daemon"
@@ -175,6 +176,30 @@ func (e *Engine) SendText(ctx context.Context, req SendTextRequest) (*SendResult
 
 func (e *Engine) Prewarm(ctx context.Context) {
 	e.daemon.Prewarm(ctx)
+}
+
+func (e *Engine) RegisterPushEndpoint(ctx context.Context, provider, endpoint string) error {
+	return e.daemon.RegisterPushEndpoint(ctx, provider, endpoint)
+}
+
+func (e *Engine) UnregisterPushEndpoint(ctx context.Context) error {
+	return e.daemon.UnregisterPushEndpoint(ctx)
+}
+
+func (e *Engine) WakeAndWait(ctx context.Context, idleTimeout time.Duration) error {
+	return e.daemon.WakeAndWait(ctx, idleTimeout)
+}
+
+func (e *Engine) CurrentBLEBeaconHex() string {
+	return e.daemon.CurrentBLEBeaconHex()
+}
+
+func (e *Engine) MatchBLEBeacon(hexToken string) string {
+	return e.daemon.MatchBLEBeacon(hexToken)
+}
+
+func (e *Engine) InjectDiscoveredEndpoint(peerFP, ip string, port int, source string) error {
+	return e.daemon.InjectDiscoveredEndpoint(peerFP, ip, port, source)
 }
 
 func (e *Engine) PairTicket() (string, error) {

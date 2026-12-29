@@ -32,6 +32,13 @@ class ModelsAndNetworkTest {
 
         val loopback = NetworkInfoProvider.classifyAddress(InetAddress.getByName("127.0.0.1"), "lo", false)
         assertNull(loopback)
+
+        val p2p = NetworkInfoProvider.classifyAddress(InetAddress.getByName("192.168.49.1"), "p2p-wlan0-0", false)
+        assertNotNull(p2p)
+        assertEquals("p2p", p2p?.kind)
+
+        val linkLocal = NetworkInfoProvider.classifyAddress(InetAddress.getByName("169.254.12.34"), "p2p0", false)
+        assertNull(linkLocal)
     }
 
     @Test

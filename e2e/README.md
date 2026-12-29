@@ -1,13 +1,14 @@
 # FTO End-to-End (E2E) Test Suite
 
-Modular, stdlib-only Python 3 E2E test suite covering Go core, CLI daemons, Windows Desktop, Android (ADB), and live Desktop ↔ Android transfers.
+Modular, stdlib-only Python 3 E2E test suite covering Go core, CLI daemons, Windows Desktop, Android (ADB), and live Desktop to Android transfers.
 
 ## Prerequisites
-- Python 3.10+ (stdlib only — no `pip install` needed)
-- Go toolchain (`go`)
+
+- Python 3.10+
+- Go toolchain
 - For Android / cross-device suites: `adb` with a single connected device (or pass `--serial`), and `dev.pxr0.fto.debug` installed
-- For `--build`: `gomobile` and Android SDK/NDK + Gradle wrapper (`android/gradlew.bat`)
-- For `--remote`: passwordless SSH access to a Linux host (e.g., `li3@100.126.208.54`)
+- For `--build`: `gomobile` and Android SDK/NDK + Gradle wrapper
+- For `--remote`: passwordless SSH access to a Linux host
 
 ## Usage
 
@@ -26,22 +27,24 @@ python e2e/run.py --suite cross
 python e2e/run.py --suite android --build
 
 # Include cross-host Linux CLI test
-python e2e/run.py --suite cli --remote li3@100.126.208.54
+python e2e/run.py --suite cli --remote user@203.0.113.88
 
 # Specify ADB device serial or keep temp dirs for debugging
-python e2e/run.py --suite cross --serial 100.93.143.22:37213 --keep-temp
+python e2e/run.py --suite cross --serial 203.0.113.88:37213 --keep-temp
 ```
 
 ## Isolation & Cleanup
-- Every CLI/Desktop/cross-device daemon runs with an isolated temp `FTO_CONFIG_DIR`, `APPDATA`, `XDG_CONFIG_HOME`, and output directory — never touching `%APPDATA%\fto` or `%APPDATA%\fto-dev`.
+
+- Every CLI/Desktop/cross-device daemon runs with an isolated temp `FTO_CONFIG_DIR`, `APPDATA`, `XDG_CONFIG_HOME`, and output directory.
 - All spawned daemon/UI processes, temp directories, and test media pushed to `/sdcard/Pictures/FTO` or `/sdcard/Download/FTO` are cleaned up in `finally` blocks.
 
 ## Suites
-| Suite | File | Coverage |
-|---|---|---|
-| `go` | `e2e/test_go_suite.py` | `go test -count=1 -timeout 60s -json ./...` + explicit verification of Track 2 and single-instance coalescing tests |
-| `worker` | `e2e/test_worker.py` | `npm run typecheck` + local Cloudflare Worker integration tests (`worker/test/worker.test.mjs`) for `/health`, `/v1/presence`, `/v1/trust/*`, and `/sessions/*` |
-| `cli` | `e2e/test_cli.py` | `fto.exe` build, help flags, LAN discovery, direct trust/decline/accept/mutual, manual `ask` inbox reject/accept, trust tiers, positional file, inline text/URL (0 disk files), stdin pipe, multi-file dated bundle, compressed nested folder, reverse send, standalone one-off offer ticket transfer, `peer rm` revoke, optional `--remote` |
-| `desktop` | `e2e/test_desktop.py` | `fto-ui.exe` build, HKCU AUMID `dev.pxr0.fto` toast check, isolated launch smoke test, `--send` single-instance IPC forwarding, zero panics |
-| `android` | `e2e/test_android.py` | Cold start + `TotalTime`, manifest share target check (only `ShareActivity`), `ShortcutService`, `ACTION_SEND` + Direct Share intents, Settings signal indicator, logcat crash/error audit |
-| `cross` | `e2e/test_cross_device.py` | Live Desktop ↔ Android LAN discovery, `fto_trust` notification + in-app Accept to mutual, `self` tier, reverse Android → Desktop Direct Share, inline text (`Copy`), inline URL (`Open Link`/`Copy`), PNG to `Pictures/FTO` (`Open`/`Share`), multi-file bundle to `Download/FTO`, logcat audit |
+
+| Suite     | File                       | Coverage                                                                                                                 |
+| --------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `go`      | `e2e/test_go_suite.py`     | Go unit tests and Track 2 / BLE / P2P / IPC checks                                                                       |
+| `worker`  | `e2e/test_worker.py`       | Worker typecheck and local API, auth, and SSRF tests                                                                     |
+| `cli`     | `e2e/test_cli.py`          | LAN discovery, trust/tiers, inbox, file/text/URL/stdin/bundle/folder transfers, one-off tickets, and optional `--remote` |
+| `desktop` | `e2e/test_desktop.py`      | `fto-ui.exe` build, toast notification, launch smoke test, and `--send` IPC forwarding                                   |
+| `android` | `e2e/test_android.py`      | Cold start, manifest/permissions, shortcuts, share intents, settings UI, Doze wake-up, and logcat audit                  |
+| `cross`   | `e2e/test_cross_device.py` | Live Desktop and Android discovery, trust, Direct Share reverse send, text/URL/PNG/bundle transfers, and logcat audit    |

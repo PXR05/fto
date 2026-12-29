@@ -53,6 +53,13 @@ interface TrustEventRow extends Record<string, SqlStorageValue> {
   event_json: string;
 }
 
+interface PushEndpointRow extends Record<string, SqlStorageValue> {
+  peer_id: string;
+  provider: string;
+  endpoint: string;
+  updated_at: number;
+}
+
 interface PeerWSAttachment {
   kind: "peer";
   peer_id: string;
@@ -95,9 +102,66 @@ const SESSION_TTL_MS = 10 * 60 * 1000;
 const PRESENCE_TTL_MS = 45 * 1000;
 const CONNECT_TTL_MS = 60 * 1000;
 const TRUST_EVENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const PUSH_RATE_LIMIT_MS = 15 * 1000;
 const MAX_CLOCK_SKEW_SEC = 60;
 const MAX_PRESENCE_IDS = 100;
 const TICKET_VERSION = 2;
+
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return true;
+  }
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (host.includes(":")) {
+    if (
+      host === "::" ||
+      host === "::1" ||
+      host.startsWith("fc") ||
+      host.startsWith("fd") ||
+      host.startsWith("fe80:") ||
+      host.startsWith("::ffff:")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validatePushEndpoint(raw: string): string | null {
+  if (typeof raw !== "string" || !raw.trim()) {
+    return "missing push endpoint";
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return "invalid push endpoint URL";
+  }
+  if (parsed.protocol !== "https:") {
+    return "push endpoint must use https://";
+  }
+  if (isPrivateOrLocalHost(parsed.hostname)) {
+    return "push endpoint host is not allowed";
+  }
+  return null;
+}
 
 const encoder = new TextEncoder();
 
@@ -228,6 +292,8 @@ async function verifyPeerAuthHeaders(
 }
 
 export class SignalHub extends DurableObject<Env> {
+  private lastWakeBySender = new Map<string, number>();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.ctx.setWebSocketAutoResponse(
@@ -255,6 +321,12 @@ export class SignalHub extends DurableObject<Env> {
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           event_json TEXT NOT NULL,
           expires_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS push_endpoints (
+          peer_id TEXT PRIMARY KEY,
+          provider TEXT NOT NULL,
+          endpoint TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
         );
       `);
     });
@@ -547,6 +619,53 @@ export class SignalHub extends DurableObject<Env> {
     return out;
   }
 
+  async registerPushEndpoint(peerID: string, provider: string, endpoint: string): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO push_endpoints (peer_id, provider, endpoint, updated_at) VALUES (?, ?, ?, ?)",
+      peerID,
+      provider,
+      endpoint,
+      Date.now(),
+    );
+  }
+
+  async unregisterPushEndpoint(peerID: string): Promise<void> {
+    this.ctx.storage.sql.exec("DELETE FROM push_endpoints WHERE peer_id = ?", peerID);
+  }
+
+  private async dispatchWakePing(senderPeerID: string): Promise<void> {
+    const now = Date.now();
+    const prev = this.lastWakeBySender.get(senderPeerID) || 0;
+    if (now - prev < PUSH_RATE_LIMIT_MS) {
+      return;
+    }
+    const rows = this.ctx.storage.sql
+      .exec<PushEndpointRow>("SELECT peer_id, provider, endpoint, updated_at FROM push_endpoints LIMIT 1")
+      .toArray();
+    if (rows.length === 0) {
+      return;
+    }
+    const row = rows[0];
+    if (row.provider !== "unifiedpush") {
+      return;
+    }
+    if (validatePushEndpoint(row.endpoint) !== null) {
+      return;
+    }
+    this.lastWakeBySender.set(senderPeerID, now);
+    try {
+      await fetch(row.endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          TTL: "60",
+          Urgency: "high",
+        },
+        body: JSON.stringify({ v: 1, t: "wake" }),
+      });
+    } catch {}
+  }
+
   async enqueueConnect(req: ConnectRequest): Promise<void> {
     const payload = JSON.stringify(req);
     let delivered = false;
@@ -566,6 +685,7 @@ export class SignalHub extends DurableObject<Env> {
       expiresAt,
     );
     await this.scheduleAlarm(expiresAt);
+    await this.dispatchWakePing(req.from_peer_id);
   }
 
   async drainInbox(): Promise<ConnectRequest[]> {
@@ -762,6 +882,40 @@ export default {
       const stub = env.SIGNAL_HUB.getByName(`peer:${peerID}`);
       const events = await stub.drainTrustEvents();
       return jsonResponse({ events }, 200);
+    }
+
+    if (pathname === "/v1/push/register") {
+      const peerID = request.headers.get("X-FTO-Peer-ID") || "";
+      if (!peerID || peerID.includes("/")) {
+        return textResponse("unauthorized\n", 401);
+      }
+      const auth = await verifyPeerAuthHeaders(request, peerID);
+      if (!auth.ok) {
+        return textResponse(`${auth.error}\n`, auth.status);
+      }
+      const stub = env.SIGNAL_HUB.getByName(`peer:${peerID}`);
+      if (request.method === "POST") {
+        const parsed = await readJSONLimited<{ provider?: string; endpoint?: string }>(request);
+        if (parsed.error) return textResponse(`${parsed.error}\n`, parsed.status);
+        const provider = String(parsed.data?.provider || "unifiedpush").trim().toLowerCase();
+        if (provider !== "unifiedpush" && provider !== "fcm") {
+          return textResponse("unsupported push provider\n", 400);
+        }
+        const endpoint = String(parsed.data?.endpoint || "").trim();
+        if (provider === "unifiedpush") {
+          const err = validatePushEndpoint(endpoint);
+          if (err) return textResponse(`${err}\n`, 400);
+        } else if (!endpoint) {
+          return textResponse("missing push endpoint\n", 400);
+        }
+        await stub.registerPushEndpoint(peerID, provider, endpoint);
+        return new Response(null, { status: 200 });
+      }
+      if (request.method === "DELETE") {
+        await stub.unregisterPushEndpoint(peerID);
+        return new Response(null, { status: 204 });
+      }
+      return textResponse("method not allowed\n", 405);
     }
 
     if (pathname.startsWith("/v1/inbox/")) {

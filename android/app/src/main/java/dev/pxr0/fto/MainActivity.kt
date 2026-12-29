@@ -454,14 +454,50 @@ private fun SettingsTab(repo: FtoRepository) {
     val status by repo.status.collectAsState()
     val settings by repo.settings.collectAsState()
     val peers by repo.peers.collectAsState()
+    val backgroundListenerEnabled by repo.backgroundListenerEnabled.collectAsState()
+    val trustedSsids by repo.trustedSsids.collectAsState()
+    val pushStatus by repo.pushStatus.collectAsState()
+    val offlineProximityEnabled by repo.offlineProximityEnabled.collectAsState()
     val hasSavedPeers = peers.any { it.trusted || it.trustState == "pending_outbound" || it.trustState == "pending_inbound" }
     var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+
+    val proximityPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (results.values.all { it }) {
+            repo.setOfflineProximityEnabled(true)
+        }
+    }
 
     SettingsScreen(
         signalConnected = status.signalWsConnected,
         hasSavedPeers = hasSavedPeers,
         settings = settings,
         updateState = updateState,
+        backgroundListenerEnabled = backgroundListenerEnabled,
+        trustedSsids = trustedSsids,
+        pushStatus = pushStatus,
+        offlineProximityEnabled = offlineProximityEnabled,
+        onSetBackgroundListener = { repo.setBackgroundListenerEnabled(it) },
+        onAddTrustedSsid = { repo.addTrustedSsid(it) },
+        onRemoveTrustedSsid = { repo.removeTrustedSsid(it) },
+        onSetOfflineProximity = { enabled ->
+            if (!enabled) {
+                repo.setOfflineProximityEnabled(false)
+            } else {
+                val needed = (
+                    dev.pxr0.fto.ble.BleProximityManager.requiredPermissions() +
+                        dev.pxr0.fto.p2p.WifiDirectManager.requiredPermissions()
+                    ).distinct().filter {
+                    ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (needed.isEmpty()) {
+                    repo.setOfflineProximityEnabled(true)
+                } else {
+                    proximityPermLauncher.launch(needed.toTypedArray())
+                }
+            }
+        },
         onRetrySignal = { repo.reconnectSignal() },
         onCheckUpdate = {
             scope.launch {

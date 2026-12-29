@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +54,7 @@ type Daemon struct {
 	natLease *nat.Lease
 
 	lan      *discovery.LANDiscovery
+	ble      *discovery.BLEProvider
 	registry *discovery.Registry
 
 	ipcLn   net.Listener
@@ -225,6 +227,17 @@ func (d *Daemon) startDiscoveryLocked(parent context.Context, quicPort int) {
 		_ = sigProv.Start(netCtx)
 		providers = append(providers, sigProv)
 	}
+	bleProv := discovery.NewBLEProvider(discovery.BLEProviderOptions{
+		OnPeerSeen: func(info discovery.PeerInfo) {
+			if _, ok := d.store.GetByFingerprint(info.Fingerprint); ok {
+				_ = d.store.UpdateLastSeen(info.Fingerprint, info.Addrs, info.LastSeen)
+			}
+			d.publishPeersUpdated()
+		},
+	})
+	_ = bleProv.Start(netCtx)
+	d.ble = bleProv
+	providers = append(providers, bleProv)
 	d.registry = discovery.NewRegistry(providers...)
 }
 
@@ -943,6 +956,86 @@ func (d *Daemon) handleTrustEvent(ev signaling.TrustEvent) {
 			d.publishPeersUpdated()
 		}
 	}
+}
+
+func (d *Daemon) RegisterPushEndpoint(ctx context.Context, provider, endpoint string) error {
+	if d.cfg.SignalURL == "" {
+		return errors.New("signaling URL is not configured")
+	}
+	sig := signaling.NewHTTPSignaler(d.cfg.SignalURL)
+	defer sig.Close()
+	return sig.RegisterPushEndpoint(ctx, d.identity, provider, endpoint)
+}
+
+func (d *Daemon) UnregisterPushEndpoint(ctx context.Context) error {
+	if d.cfg.SignalURL == "" {
+		return nil
+	}
+	sig := signaling.NewHTTPSignaler(d.cfg.SignalURL)
+	defer sig.Close()
+	return sig.UnregisterPushEndpoint(ctx, d.identity)
+}
+
+func (d *Daemon) WakeAndWait(ctx context.Context, idleTimeout time.Duration) error {
+	if idleTimeout <= 0 {
+		idleTimeout = 45 * time.Second
+	}
+	d.Prewarm(ctx)
+	d.RefreshPeers(ctx)
+
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+	lastBusy := time.Now()
+	for {
+		d.mu.Lock()
+		busy := len(d.activeTransfers) > 0 || len(d.inbox) > 0
+		d.mu.Unlock()
+		if busy {
+			lastBusy = time.Now()
+		} else if time.Since(lastBusy) >= idleTimeout {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-d.stopCh:
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+func (d *Daemon) CurrentBLEBeaconHex() string {
+	tok := crypto.ComputeBLEBeacon(d.identity.Fingerprint[:], time.Now())
+	return hex.EncodeToString(tok[:])
+}
+
+func (d *Daemon) MatchBLEBeacon(hexToken string) string {
+	saved := d.store.List()
+	fps := make([]string, 0, len(saved))
+	for _, p := range saved {
+		if p.Fingerprint != "" {
+			fps = append(fps, p.Fingerprint)
+		}
+	}
+	if fp, ok := crypto.MatchBLEBeaconHex(hexToken, fps, time.Now()); ok {
+		return fp
+	}
+	return ""
+}
+
+func (d *Daemon) InjectDiscoveredEndpoint(peerFP, ip string, port int, source string) error {
+	if strings.TrimSpace(peerFP) == "" || strings.TrimSpace(ip) == "" || port <= 0 || port > 65535 {
+		return errors.New("invalid discovered endpoint")
+	}
+	d.mu.Lock()
+	ble := d.ble
+	d.mu.Unlock()
+	if ble == nil {
+		return errors.New("ble discovery provider not initialized")
+	}
+	ble.InjectEndpoint(peerFP, ip, port, source)
+	return nil
 }
 
 func (d *Daemon) Prewarm(ctx context.Context) {

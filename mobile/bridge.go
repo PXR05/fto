@@ -340,6 +340,8 @@ func (e *Engine) SetLocalInterfaces(interfacesJSON string) error {
 		}
 		var kind signaling.DirectIPKind
 		switch strings.ToLower(strings.TrimSpace(item.Kind)) {
+		case "p2p":
+			kind = signaling.DirectIPP2P
 		case "overlay_v4":
 			kind = signaling.DirectIPOverlayV4
 		case "overlay_v6":
@@ -347,6 +349,8 @@ func (e *Engine) SetLocalInterfaces(interfacesJSON string) error {
 		default:
 			if ip.To4() == nil {
 				kind = signaling.DirectIPOverlayV6
+			} else if signaling.IsP2PIP(ip) {
+				kind = signaling.DirectIPP2P
 			} else if signaling.IsOverlayIP(ip) {
 				kind = signaling.DirectIPOverlayV4
 			} else {
@@ -452,6 +456,37 @@ func (e *Engine) SendText(to, text string, isURL bool) (string, error) {
 
 func (e *Engine) Prewarm() {
 	e.engine.Prewarm(e.activeContext())
+}
+
+func (e *Engine) RegisterPushEndpoint(provider, endpoint string) error {
+	ctx, cancel := context.WithTimeout(e.activeContext(), 10*time.Second)
+	defer cancel()
+	return e.engine.RegisterPushEndpoint(ctx, provider, endpoint)
+}
+
+func (e *Engine) UnregisterPushEndpoint() error {
+	ctx, cancel := context.WithTimeout(e.activeContext(), 10*time.Second)
+	defer cancel()
+	return e.engine.UnregisterPushEndpoint(ctx)
+}
+
+func (e *Engine) WakeAndWait(idleTimeoutSec int) error {
+	if idleTimeoutSec <= 0 {
+		idleTimeoutSec = 45
+	}
+	return e.engine.WakeAndWait(e.activeContext(), time.Duration(idleTimeoutSec)*time.Second)
+}
+
+func (e *Engine) CurrentBLEBeaconHex() string {
+	return e.engine.CurrentBLEBeaconHex()
+}
+
+func (e *Engine) MatchBLEBeacon(hexToken string) string {
+	return e.engine.MatchBLEBeacon(hexToken)
+}
+
+func (e *Engine) InjectDiscoveredEndpoint(peerFP, ip string, port int, source string) error {
+	return e.engine.InjectDiscoveredEndpoint(peerFP, ip, port, source)
 }
 func (e *Engine) PairTicket() (string, error) {
 	return e.engine.PairTicket()
