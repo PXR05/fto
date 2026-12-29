@@ -77,6 +77,8 @@ class FtoRepository private constructor(private val context: Context) {
     private val _requestedTab = MutableStateFlow<Int?>(null)
     val requestedTab: StateFlow<Int?> = _requestedTab.asStateFlow()
     @Volatile
+    private var showcaseMode = false
+    @Volatile
     private var started = false
     private val pendingTransfers = java.util.concurrent.ConcurrentHashMap<String, TransferProgress>()
     private val transferFlows = java.util.concurrent.ConcurrentHashMap<String, MutableStateFlow<TransferProgress>>()
@@ -148,6 +150,7 @@ class FtoRepository private constructor(private val context: Context) {
         }
     }
     private fun startEngineInternal() {
+        if (showcaseMode) return
         try {
             loadReachabilityPrefs()
             val configDir = File(context.filesDir, "fto").apply { mkdirs() }
@@ -171,6 +174,7 @@ class FtoRepository private constructor(private val context: Context) {
             networkProvider = net
             net.start()
             eng.start()
+            if (showcaseMode) return
             refreshSnapshot(eng)
             initProximityManagers(eng)
             if (_backgroundListenerEnabled.value) {
@@ -290,6 +294,7 @@ class FtoRepository private constructor(private val context: Context) {
         runCatching { eng.wakeAndWait(idleTimeoutSec.toLong()) }
     }
     private fun refreshSnapshot(eng: Engine) {
+        if (showcaseMode) return
         _status.value = FtoJson.parseStatus(eng.statusJSON())
         val parsedPeers = FtoJson.parsePeers(eng.peersJSON())
         _peers.value = parsedPeers
@@ -303,6 +308,7 @@ class FtoRepository private constructor(private val context: Context) {
         }
     }
     private fun handleEvent(payloadJSON: String) {
+        if (showcaseMode) return
         runCatching {
             val env = JSONObject(payloadJSON)
             val type = env.optString("type")
@@ -681,6 +687,7 @@ class FtoRepository private constructor(private val context: Context) {
     }
 
     fun prewarm() {
+        if (showcaseMode) return
         scope.launch {
             val eng = engine ?: return@launch
             runCatching { eng.prewarm() }
@@ -710,6 +717,7 @@ class FtoRepository private constructor(private val context: Context) {
         return Mobile.encodeCompactQRPayload(content)
     }
     fun seedShowcaseData() {
+        showcaseMode = true
         started = true
         _status.value = EngineStatus(
             running = true,
@@ -733,6 +741,10 @@ class FtoRepository private constructor(private val context: Context) {
             enableBirthdayPunch = true,
             signalUrl = "https://signal.fto.pxr0.dev"
         )
+        _backgroundListenerEnabled.value = true
+        _trustedSsids.value = listOf("Studio-5G", "Home-WiFi")
+        _pushStatus.value = "UnifiedPush active"
+        _offlineProximityEnabled.value = true
         _peers.value = listOf(
             PeerItem(
                 id = "peer-mbp",
@@ -741,6 +753,8 @@ class FtoRepository private constructor(private val context: Context) {
                 source = "lan",
                 trusted = true,
                 autoAccept = true,
+                trustTier = "self",
+                trustState = "mutual",
                 online = true
             ),
             PeerItem(
@@ -750,6 +764,8 @@ class FtoRepository private constructor(private val context: Context) {
                 source = "signal",
                 trusted = true,
                 autoAccept = false,
+                trustTier = "trusted",
+                trustState = "mutual",
                 online = true
             ),
             PeerItem(
@@ -759,6 +775,8 @@ class FtoRepository private constructor(private val context: Context) {
                 source = "signal",
                 trusted = true,
                 autoAccept = false,
+                trustTier = "ask",
+                trustState = "mutual",
                 online = false
             )
         )
@@ -807,7 +825,7 @@ class FtoRepository private constructor(private val context: Context) {
                 id = "rx-2",
                 direction = "receive",
                 peerName = "Workstation",
-                fileName = "fto-v2.2.0.apk",
+                fileName = "fto-v2.3.2.apk",
                 state = "transferring",
                 bytesTransferred = 19_084_083L,
                 totalBytes = 25_794_969L,

@@ -322,6 +322,9 @@
           state.arch = state.os === "android" ? "x86_64" : "amd64";
         }
         renderDownload();
+        if (!userSelectedInterface) {
+          setInterfaceTab(isMobileDevice() ? "mobile" : "desktop");
+        }
       })
       .catch(() => {});
   }
@@ -387,18 +390,34 @@
   };
   const previewTabs = document.querySelectorAll("[data-interface-tab]");
   const previewPanels = document.querySelectorAll("[data-interface-panel]");
+  let userSelectedInterface = false;
+
+  function isMobileDevice() {
+    return (
+      state.os === "android" ||
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") ||
+      navigator.userAgentData?.mobile === true
+    );
+  }
+
+  function setInterfaceTab(target) {
+    previewTabs.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.interfaceTab === target)));
+    previewPanels.forEach((p) => {
+      p.hidden = p.dataset.interfacePanel !== target;
+    });
+    if (previewSubEl && previewSubByTab[target]) {
+      previewSubEl.innerHTML = previewSubByTab[target];
+    }
+  }
+
   previewTabs.forEach((tab) => {
     tab.addEventListener("click", () => {
-      const target = tab.dataset.interfaceTab;
-      previewTabs.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.interfaceTab === target)));
-      previewPanels.forEach((p) => {
-        p.hidden = p.dataset.interfacePanel !== target;
-      });
-      if (previewSubEl && previewSubByTab[target]) {
-        previewSubEl.innerHTML = previewSubByTab[target];
-      }
+      userSelectedInterface = true;
+      setInterfaceTab(tab.dataset.interfaceTab);
     });
   });
+
+  setInterfaceTab(isMobileDevice() ? "mobile" : "desktop");
 
   const lightboxEl = document.getElementById("preview-lightbox");
   const lightboxImg = document.getElementById("lightbox-img");
