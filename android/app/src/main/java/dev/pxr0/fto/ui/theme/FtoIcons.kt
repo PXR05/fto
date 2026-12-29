@@ -217,4 +217,20 @@ object FtoIcons {
             moveTo(4f, 4f); lineTo(20f, 20f)
         }
     }
+
+    val Check: ImageVector by lazy {
+        icon("FtoCheck", 2.0f) {
+            moveTo(5f, 12.5f)
+            lineTo(9.5f, 17f)
+            lineTo(19f, 7.5f)
+        }
+    }
+
+    val ChevronDown: ImageVector by lazy {
+        icon("FtoChevronDown", 1.9f) {
+            moveTo(6f, 9f)
+            lineTo(12f, 15f)
+            lineTo(18f, 9f)
+        }
+    }
 }

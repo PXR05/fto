@@ -1,3 +1,4 @@
+import com.android.build.api.variant.FilterConfiguration
 import java.util.Properties
 
 plugins {
@@ -22,6 +23,12 @@ val resolvedVersionCode = (project.findProperty("ftoVersionCode") as String?)
             else -> 1
         }
     }
+
+val abiVersionOffsets = mapOf(
+    "armeabi-v7a" to 1,
+    "arm64-v8a" to 2,
+    "x86_64" to 3,
+)
 
 val localKeystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
@@ -50,9 +57,18 @@ android {
         applicationId = "dev.pxr0.fto"
         minSdk = 26
         targetSdk = 36
-        versionCode = resolvedVersionCode
+        versionCode = resolvedVersionCode * 10
         versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
+        }
     }
 
     signingConfigs {
@@ -72,7 +88,8 @@ android {
             versionNameSuffix = "-dev"
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {
@@ -96,8 +113,24 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/*.kotlin_module"
+            excludes += "/META-INF/androidx/**"
+            excludes += "/kotlin/**"
+        }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abiName = output.filters.find { it.filterType == FilterConfiguration.FilterType.ABI }?.identifier
+            val abiOffset = abiVersionOffsets[abiName] ?: 0
+            output.versionCode.set(resolvedVersionCode * 10 + abiOffset)
         }
     }
 }

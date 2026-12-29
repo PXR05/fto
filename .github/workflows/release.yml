@@ -382,16 +382,25 @@ jobs:
             -PftoVersionName="${{ needs.build.outputs.version }}" \
             --no-daemon
 
-      - name: Stage Android APK
+      - name: Stage Android APKs
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk dist/fto-android-universal.apk
+          APK_DIR="android/app/build/outputs/apk/release"
+          for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+            SRC="${APK_DIR}/app-${abi}-release.apk"
+            if [ ! -f "$SRC" ]; then
+              echo "Expected APK not found: $SRC" >&2
+              ls -la "$APK_DIR" >&2
+              exit 1
+            fi
+            cp "$SRC" "dist/fto-android-${abi}.apk"
+          done
 
-      - name: Upload Android APK
+      - name: Upload Android APKs
         uses: actions/upload-artifact@v4
         with:
           name: dist-android
-          path: dist/fto-android-universal.apk
+          path: dist/fto-android-*.apk
           if-no-files-found: error
 
   publish:

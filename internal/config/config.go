@@ -29,10 +29,10 @@ var DefaultSTUNServers = []string{
 }
 
 type Config struct {
-	ChunkSize         int
-	STUNServers       []string
-	TURNServers       []string
-	SignalURL         string
+	ChunkSize           int
+	STUNServers         []string
+	TURNServers         []string
+	SignalURL           string
 	EnableLAN           bool
 	LANDiscoveryPort    int
 	EnableNATMap        bool
@@ -44,10 +44,10 @@ type Config struct {
 	ICETimeout          time.Duration
 	BirthdayTimeout     time.Duration
 	IdleTimeout         time.Duration
-	OutputDir         string
-	Compress          bool
-	ForceICE          bool
-	IncludeLoopback   bool
+	OutputDir           string
+	Compress            bool
+	ForceICE            bool
+	IncludeLoopback     bool
 }
 
 func Default() Config {
@@ -64,9 +64,9 @@ func Default() Config {
 		}
 	}
 	return Config{
-		ChunkSize:         DefaultChunkSize,
-		STUNServers:       stun,
-		SignalURL:         signalURL,
+		ChunkSize:           DefaultChunkSize,
+		STUNServers:         stun,
+		SignalURL:           signalURL,
 		EnableLAN:           true,
 		LANDiscoveryPort:    DefaultLANDiscoveryPort,
 		EnableNATMap:        true,
@@ -78,7 +78,7 @@ func Default() Config {
 		ICETimeout:          DefaultICETimeout,
 		BirthdayTimeout:     DefaultBirthdayTimeout,
 		IdleTimeout:         DefaultIdleTimeout,
-		OutputDir:         ".",
+		OutputDir:           ".",
 	}
 }
 

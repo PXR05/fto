@@ -107,7 +107,28 @@ func GenerateCode() string {
 }
 
 func NormalizeCode(code string) string {
-	return strings.ToLower(strings.TrimSpace(code))
+	s := strings.ToLower(strings.TrimSpace(code))
+	if s == "" || strings.HasPrefix(s, OfferPrefix) || strings.HasPrefix(s, AnswerPrefix) {
+		return s
+	}
+	var compact strings.Builder
+	compact.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '-' || c == ' ' {
+			continue
+		}
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			compact.WriteByte(c)
+		} else {
+			return s
+		}
+	}
+	if compact.Len() == 8 {
+		raw := compact.String()
+		return raw[:4] + "-" + raw[4:]
+	}
+	return s
 }
 
 func IsOfferTicket(s string) bool {

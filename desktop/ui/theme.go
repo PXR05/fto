@@ -65,7 +65,7 @@ var (
 	trMorphPrimary   = morphTransition(slotPrimary)
 	trMorphSecondary = morphTransition(slotSecondary)
 	trMorphTertiary  = morphTransition(slotTertiary)
-	trItem = &ui.Transition{
+	trItem           = &ui.Transition{
 		Animation: ui.Animation{
 			Duration: 180 * time.Millisecond,
 			Oklab:    true,
@@ -81,7 +81,6 @@ var (
 		ExitDuration: 110 * time.Millisecond,
 	}
 )
-
 
 func morphTransition(slot bentoSlot) *ui.Transition {
 	return &ui.Transition{

@@ -29,6 +29,7 @@ type Receiver struct {
 	reporter Reporter
 	sink     FileSink
 }
+
 func (r *Receiver) WithFileSink(sink FileSink) *Receiver {
 	r.sink = sink
 	return r

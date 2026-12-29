@@ -41,6 +41,7 @@ type pendingInbox struct {
 
 type Daemon struct {
 	configDir string
+	version   string
 	cfg       config.DaemonConfig
 	identity  *crypto.Identity
 	store     *peers.Store
@@ -430,6 +431,12 @@ func (d *Daemon) CancelTransfer(id string) error {
 	return nil
 }
 
+func (d *Daemon) SetVersion(v string) {
+	d.mu.Lock()
+	d.version = v
+	d.mu.Unlock()
+}
+
 func (d *Daemon) Status() StatusResponse {
 	online := 0
 	for _, p := range d.mergedPeers() {
@@ -439,9 +446,11 @@ func (d *Daemon) Status() StatusResponse {
 	}
 	d.mu.Lock()
 	inboxCount := len(d.inbox)
+	ver := d.version
 	d.mu.Unlock()
 	return StatusResponse{
 		Running:           true,
+		Version:           ver,
 		PeerID:            d.identity.PeerID(),
 		ShortID:           d.identity.ShortID(),
 		DeviceName:        d.cfg.DeviceName,
@@ -1133,9 +1142,14 @@ func (d *Daemon) connectPeer(ctx context.Context, peer peers.Peer, compress bool
 			_ = host.Close()
 			return nil, "", nil, fmt.Errorf("signal connect request: %w", serr)
 		}
-		sess, token, werr := host.Wait(ctx)
+		waitCtx, waitCancel := context.WithTimeout(ctx, 12*time.Second)
+		sess, token, werr := host.Wait(waitCtx)
+		waitCancel()
 		if werr != nil {
 			_ = host.Close()
+			if errors.Is(werr, context.DeadlineExceeded) && ctx.Err() == nil {
+				return nil, "", nil, fmt.Errorf("timed out connecting to %s (offline or has not trusted this device yet)", peer.Name)
+			}
 			return nil, "", nil, fmt.Errorf("wait for peer connection: %w", werr)
 		}
 		cleanup := func() {
@@ -1190,8 +1204,10 @@ func (d *Daemon) SendToPeer(ctx context.Context, req SendRequest) (*SendResponse
 	rep, stopRep := d.startProgressForwarder(transferID, "send", peer.Name)
 	defer stopRep()
 
+	rep.Report(transfer.Progress{State: transfer.StatePreparing})
 	sess, token, cleanup, err := d.connectPeer(txCtx, peer, req.Compress)
 	if err != nil {
+		rep.Report(transfer.Progress{State: transfer.StateError, Error: err})
 		return nil, err
 	}
 	defer cleanup()
@@ -1199,6 +1215,12 @@ func (d *Daemon) SendToPeer(ctx context.Context, req SendRequest) (*SendResponse
 	tcfg := d.transferConfig(req.Compress)
 	res, err := transfer.NewSender(tcfg, rep).Send(txCtx, sess, token, req.Paths)
 	if err != nil {
+		var appErr *quic.ApplicationError
+		if errors.As(err, &appErr) && appErr.ErrorCode == 2 {
+			err = fmt.Errorf("%s has not trusted this device yet", peer.Name)
+			rep.Report(transfer.Progress{State: transfer.StateError, Error: err})
+			return nil, err
+		}
 		return nil, err
 	}
 	return &SendResponse{
@@ -1231,8 +1253,10 @@ func (d *Daemon) SendSourcesToPeer(ctx context.Context, to string, sources []tra
 	rep, stopRep := d.startProgressForwarder(transferID, "send", peer.Name)
 	defer stopRep()
 
+	rep.Report(transfer.Progress{State: transfer.StatePreparing})
 	sess, token, cleanup, err := d.connectPeer(txCtx, peer, compress)
 	if err != nil {
+		rep.Report(transfer.Progress{State: transfer.StateError, Error: err})
 		return nil, err
 	}
 	defer cleanup()
@@ -1240,6 +1264,12 @@ func (d *Daemon) SendSourcesToPeer(ctx context.Context, to string, sources []tra
 	tcfg := d.transferConfig(compress)
 	res, err := transfer.NewSender(tcfg, rep).SendSources(txCtx, sess, token, sources)
 	if err != nil {
+		var appErr *quic.ApplicationError
+		if errors.As(err, &appErr) && appErr.ErrorCode == 2 {
+			err = fmt.Errorf("%s has not trusted this device yet", peer.Name)
+			rep.Report(transfer.Progress{State: transfer.StateError, Error: err})
+			return nil, err
+		}
 		return nil, err
 	}
 	return &SendResponse{

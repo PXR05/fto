@@ -21,17 +21,17 @@ const (
 )
 
 type DaemonConfig struct {
-	DeviceName       string `json:"device_name"`
-	ListenPort       int    `json:"listen_port"`
-	LANDiscoveryPort int    `json:"lan_discovery_port"`
-	OutputDir        string `json:"output_dir"`
-	Policy           string `json:"policy"`
-	Discoverable     bool   `json:"discoverable"`
-	EnableLAN        bool   `json:"enable_lan"`
+	DeviceName          string `json:"device_name"`
+	ListenPort          int    `json:"listen_port"`
+	LANDiscoveryPort    int    `json:"lan_discovery_port"`
+	OutputDir           string `json:"output_dir"`
+	Policy              string `json:"policy"`
+	Discoverable        bool   `json:"discoverable"`
+	EnableLAN           bool   `json:"enable_lan"`
 	EnableNATMap        bool   `json:"enable_nat_map"`
 	EnableBirthdayPunch bool   `json:"enable_birthday_punch"`
 	BirthdaySockets     int    `json:"birthday_sockets,omitempty"`
-	SignalURL        string `json:"signal_url,omitempty"`
+	SignalURL           string `json:"signal_url,omitempty"`
 }
 
 func ConfigDir() (string, error) {
@@ -64,17 +64,17 @@ func DefaultDaemonConfig() DaemonConfig {
 		outDir = filepath.Join(home, "Downloads", outSubdir)
 	}
 	return DaemonConfig{
-		DeviceName:       name,
-		ListenPort:       listenPort,
-		LANDiscoveryPort: lanPort,
-		OutputDir:        outDir,
-		Policy:           PolicyAsk,
-		Discoverable:     true,
-		EnableLAN:        true,
+		DeviceName:          name,
+		ListenPort:          listenPort,
+		LANDiscoveryPort:    lanPort,
+		OutputDir:           outDir,
+		Policy:              PolicyAsk,
+		Discoverable:        true,
+		EnableLAN:           true,
 		EnableNATMap:        true,
 		EnableBirthdayPunch: true,
 		BirthdaySockets:     DefaultBirthdaySockets,
-		SignalURL:        Default().SignalURL,
+		SignalURL:           Default().SignalURL,
 	}
 }
 

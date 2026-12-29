@@ -8,12 +8,30 @@
   const triggerBtn = document.getElementById("dl-picker-trigger");
   const panelEl = document.getElementById("dl-picker-panel");
   const archRow = document.getElementById("dl-arch-row");
+  const archGroup = document.getElementById("dl-arch-group");
   const pkgRow = document.getElementById("dl-pkg-row");
   const pkgGroup = document.getElementById("dl-pkg-group");
   const assetNameEl = document.getElementById("dl-asset-name");
 
   const osLabels = { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android" };
-  const archLabels = { amd64: "x64", arm64: "ARM64" };
+  const archLabels = {
+    amd64: "x64",
+    arm64: "ARM64",
+    "arm64-v8a": "ARM64",
+    "armeabi-v7a": "ARMv7",
+    x86_64: "x86_64",
+    universal: "Universal",
+  };
+  const desktopArchOptions = [
+    { id: "amd64", label: "x64" },
+    { id: "arm64", label: "ARM64" },
+  ];
+  const androidArchOptions = [
+    { id: "arm64-v8a", label: "ARM64" },
+    { id: "armeabi-v7a", label: "ARMv7" },
+    { id: "x86_64", label: "x86_64" },
+    { id: "universal", label: "Universal" },
+  ];
   const pkgLabels = {
     installer: "installer",
     binary: "CLI binary",
@@ -98,7 +116,13 @@
     }
 
     const isArm = /arm64|aarch64|armv8/i.test(ua) || /arm64|aarch64/i.test(plat);
-    return { os, arch: isArm ? "arm64" : "amd64", pkg: defaultPkgFor(os, distro), distro, detected };
+    let arch = isArm ? "arm64" : "amd64";
+    if (os === "android") {
+      if (/x86_64|amd64/i.test(ua)) arch = "x86_64";
+      else if (/armeabi-v7a|armv7/i.test(ua) && !isArm) arch = "armeabi-v7a";
+      else arch = "arm64-v8a";
+    }
+    return { os, arch, pkg: defaultPkgFor(os, distro), distro, detected };
   }
 
   const state = detectPlatform();
@@ -106,7 +130,7 @@
   let releaseAssets = [];
 
   function expectedFilename(os, arch, pkg) {
-    if (os === "android") return "fto-android-universal.apk";
+    if (os === "android") return `fto-android-${arch || "arm64-v8a"}.apk`;
     if (os === "windows") {
       if (pkg === "installer") return `fto-windows-${arch}-setup.exe`;
       if (pkg === "ui") return `fto-ui-windows-${arch}.exe`;
@@ -147,24 +171,48 @@
     }
   }
 
+  function renderArchButtons() {
+    if (!archGroup) return;
+    const options = state.os === "android" ? androidArchOptions : desktopArchOptions;
+    if (!options.some((o) => o.id === state.arch)) {
+      state.arch = state.os === "android" ? "arm64-v8a" : "amd64";
+    }
+    archGroup.innerHTML = "";
+    for (const opt of options) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "seg-btn";
+      btn.dataset.arch = opt.id;
+      btn.setAttribute("aria-pressed", String(opt.id === state.arch));
+      btn.textContent = opt.label;
+      archGroup.appendChild(btn);
+    }
+  }
+
   function renderDownload() {
     if (!heroBtn || !panelEl) return;
 
+    renderArchButtons();
     renderPkgButtons();
 
     panelEl.querySelectorAll("[data-os]").forEach((btn) => {
       btn.setAttribute("aria-pressed", String(btn.dataset.os === state.os));
     });
-    panelEl.querySelectorAll("[data-arch]").forEach((btn) => {
-      btn.setAttribute("aria-pressed", String(btn.dataset.arch === state.arch));
-    });
 
     const isAndroid = state.os === "android";
-    if (archRow) archRow.hidden = isAndroid;
+    if (archRow) archRow.hidden = false;
     if (pkgRow) pkgRow.hidden = isAndroid;
 
     let asset = resolveAsset(state.os, state.arch, state.pkg);
     let activePkg = state.pkg;
+    let activeArch = state.arch;
+    if (isAndroid && !userOverrode && releaseAssets.length && !asset && state.arch !== "universal") {
+      const fallbackUniversal = resolveAsset("android", "universal", "apk");
+      if (fallbackUniversal) {
+        asset = fallbackUniversal;
+        activeArch = "universal";
+      }
+    }
     if (!isAndroid && !userOverrode && releaseAssets.length && !asset && state.pkg !== "binary" && state.pkg !== "ui") {
       const fallbackBinary = resolveAsset(state.os, state.arch, "binary");
       if (fallbackBinary) {
@@ -173,16 +221,16 @@
       }
     }
 
-    const filename = asset?.name || expectedFilename(state.os, state.arch, activePkg);
+    const filename = asset?.name || expectedFilename(state.os, activeArch, activePkg);
     const url = asset?.browser_download_url || `${fallbackReleaseUrl}/download/${filename}`;
     heroBtn.setAttribute("href", releaseAssets.length && !asset ? fallbackReleaseUrl : url);
 
     if (userOverrode || state.detected) {
       if (isAndroid) {
-        heroBtn.textContent = "Download for Android (APK)";
+        heroBtn.textContent = `Download for Android (${archLabels[activeArch] || activeArch} APK)`;
       } else {
         const osLabel = state.os === "linux" && state.distro ? state.distro : osLabels[state.os];
-        heroBtn.textContent = `Download for ${osLabel} (${archLabels[state.arch]} ${pkgLabels[activePkg]})`;
+        heroBtn.textContent = `Download for ${osLabel} (${archLabels[activeArch]} ${pkgLabels[activePkg]})`;
       }
     } else {
       heroBtn.textContent = "Download";
@@ -269,9 +317,9 @@
           state.distro = detectDistro(navigator.userAgent || "");
         }
         if ((ua.architecture || "").toLowerCase().includes("arm")) {
-          state.arch = "arm64";
+          state.arch = state.os === "android" ? "arm64-v8a" : "arm64";
         } else if ((ua.architecture || "").toLowerCase().includes("x86")) {
-          state.arch = "amd64";
+          state.arch = state.os === "android" ? "x86_64" : "amd64";
         }
         renderDownload();
       })

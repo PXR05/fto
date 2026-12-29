@@ -51,7 +51,7 @@ func AssetName(goos, goarch string, isAppImage bool) string {
 	}
 }
 
-func Check(ctx context.Context, current string) (*Info, error) {
+func fetchLatestRelease(ctx context.Context) (*releaseResponse, error) {
 	url := fmt.Sprintf("%s/repos/%s/releases/latest", strings.TrimRight(APIBase, "/"), Repo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -71,6 +71,14 @@ func Check(ctx context.Context, current string) (*Info, error) {
 
 	var rel releaseResponse
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return nil, err
+	}
+	return &rel, nil
+}
+
+func Check(ctx context.Context, current string) (*Info, error) {
+	rel, err := fetchLatestRelease(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -162,33 +170,43 @@ func resolveExecutable() (string, error) {
 	return exe, nil
 }
 
-func fetchExpectedHash(ctx context.Context, checksumURL, assetName string) (string, error) {
+func fetchAllChecksums(ctx context.Context, checksumURL string) (map[string]string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumURL, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("checksum download failed: HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("checksum download failed: HTTP %d", resp.StatusCode)
 	}
 
+	out := make(map[string]string)
 	sc := bufio.NewScanner(resp.Body)
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
 		if len(fields) >= 2 {
 			name := strings.TrimPrefix(fields[1], "*")
-			if name == assetName {
-				return fields[0], nil
-			}
+			out[name] = fields[0]
 		}
 	}
 	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func fetchExpectedHash(ctx context.Context, checksumURL, assetName string) (string, error) {
+	all, err := fetchAllChecksums(ctx, checksumURL)
+	if err != nil {
 		return "", err
+	}
+	if hash, ok := all[assetName]; ok {
+		return hash, nil
 	}
 	return "", fmt.Errorf("checksum not found for %s", assetName)
 }

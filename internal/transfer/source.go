@@ -60,10 +60,10 @@ func NewPathFileSource(path string, relPath string) (*PathFileSource, error) {
 	}, nil
 }
 
-func (p *PathFileSource) Name() string               { return p.name }
-func (p *PathFileSource) RelPath() string            { return p.relPath }
-func (p *PathFileSource) Size() int64                { return p.size }
-func (p *PathFileSource) IsDir() bool                { return p.isDir }
+func (p *PathFileSource) Name() string                 { return p.name }
+func (p *PathFileSource) RelPath() string              { return p.relPath }
+func (p *PathFileSource) Size() int64                  { return p.size }
+func (p *PathFileSource) IsDir() bool                  { return p.isDir }
 func (p *PathFileSource) Open() (io.ReadCloser, error) { return os.Open(p.path) }
 
 type FDFileSource struct {

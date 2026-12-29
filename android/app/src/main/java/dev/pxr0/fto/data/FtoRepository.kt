@@ -57,14 +57,40 @@ class FtoRepository private constructor(private val context: Context) {
     val requestedTab: StateFlow<Int?> = _requestedTab.asStateFlow()
     @Volatile
     private var started = false
+    private val pendingTransfers = java.util.concurrent.ConcurrentHashMap<String, TransferProgress>()
+    private val transferFlows = java.util.concurrent.ConcurrentHashMap<String, MutableStateFlow<TransferProgress>>()
+    private val lastProgressState = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val dirtyTransferIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var flushLoopStarted = false
+
+    fun transferFlow(id: String): StateFlow<TransferProgress>? = transferFlows[id]?.asStateFlow()
     fun ensureStarted() {
         if (started) return
         synchronized(this) {
             if (started) return
             started = true
         }
+        startTransferFlushLoop()
         scope.launch {
             startEngineInternal()
+        }
+    }
+    private fun startTransferFlushLoop() {
+        if (flushLoopStarted) return
+        flushLoopStarted = true
+        scope.launch {
+            while (true) {
+                delay(200L)
+                if (dirtyTransferIds.isNotEmpty()) {
+                    val ids = dirtyTransferIds.toList()
+                    dirtyTransferIds.clear()
+                    for (id in ids) {
+                        val tp = pendingTransfers[id] ?: continue
+                        transferFlows[id]?.value = tp
+                    }
+                }
+            }
         }
     }
     private fun startEngineInternal() {
@@ -114,6 +140,8 @@ class FtoRepository private constructor(private val context: Context) {
             when (type) {
                 "transfer_progress" -> {
                     var tp = FtoJson.parseTransferProgress(data)
+                    val prevState = lastProgressState.put(tp.id, tp.state)
+                    val stateChanged = prevState != tp.state
                     if (tp.state == "completed" && tp.direction == "receive" && tp.savedPath.isNotEmpty()) {
                         val f = File(tp.savedPath)
                         if (f.isDirectory && f.absolutePath.startsWith(context.cacheDir.absolutePath)) {
@@ -121,7 +149,14 @@ class FtoRepository private constructor(private val context: Context) {
                             tp = tp.copy(savedPath = published)
                         }
                     }
-                    _transfers.update { it + (tp.id to tp) }
+                    pendingTransfers[tp.id] = tp
+                    val flow = transferFlows.computeIfAbsent(tp.id) { MutableStateFlow(tp) }
+                    if (stateChanged || tp.state != "transferring") {
+                        flow.value = tp
+                        _transfers.value = HashMap(pendingTransfers)
+                    } else {
+                        dirtyTransferIds.add(tp.id)
+                    }
                     if (tp.state == "transferring" || tp.state == "verifying" || tp.state == "completed") {
                         if (tp.direction == "send" && _sendingToPeer.value) {
                             _sendingToPeer.value = false
@@ -202,8 +237,8 @@ class FtoRepository private constructor(private val context: Context) {
         }
         if (_sendingToPeer.value) return
         _sendingToPeer.value = true
-        FtoTransferService.ensureRunning(context)
         scope.launch {
+            FtoTransferService.ensureRunning(context)
             try {
                 val batch = safBridge.buildTransferBatch(files)
                 eng.sendBatch(peerIdOrName, batch, compress)
@@ -225,8 +260,8 @@ class FtoRepository private constructor(private val context: Context) {
         val gen = ++oneOffGen
         _oneOffLoading.value = true
         _oneOffSession.value = null
-        FtoTransferService.ensureRunning(context)
         scope.launch {
+            FtoTransferService.ensureRunning(context)
             try {
                 activeOneOffHandle?.let { runCatching { it.close() } }
                 val batch = safBridge.buildTransferBatch(files)
@@ -282,8 +317,8 @@ class FtoRepository private constructor(private val context: Context) {
         if (trimmed.isEmpty()) return
         if (_joiningOneOff.value) return
         _joiningOneOff.value = true
-        FtoTransferService.ensureRunning(context)
         scope.launch {
+            FtoTransferService.ensureRunning(context)
             try {
                 val raw = eng.joinOneOff(trimmed)
                 val obj = JSONObject(raw)
@@ -305,8 +340,8 @@ class FtoRepository private constructor(private val context: Context) {
     }
     fun respondInbox(id: String, accept: Boolean) {
         val eng = engine ?: return
-        if (accept) FtoTransferService.ensureRunning(context)
         scope.launch {
+            if (accept) FtoTransferService.ensureRunning(context)
             runCatching { eng.respondInbox(id, accept, "") }
                 .onFailure { _notice.value = it.message ?: "Failed to respond" }
         }
@@ -504,6 +539,58 @@ class FtoRepository private constructor(private val context: Context) {
                 savedPath = "/storage/emulated/0/Download/fto/quarterly-deck.pdf"
             )
         )
+    }
+    fun startMockStressLoad(count: Int = 6) {
+        seedShowcaseData()
+        startTransferFlushLoop()
+        val total = 52_428_800L
+        val map = LinkedHashMap<String, TransferProgress>()
+        val ids = ArrayList<String>(count * 2)
+        for (i in 1..count) {
+            val txId = "tx-stress-$i"
+            val tx = TransferProgress(
+                id = txId,
+                direction = "send",
+                peerName = "L5P",
+                fileName = "0$i. You Can't Run From Me.flac",
+                state = "transferring",
+                bytesTransferred = (i * 2_000_000L) % total,
+                totalBytes = total,
+                speedBps = 4_800_000.0
+            )
+            map[txId] = tx
+            pendingTransfers[txId] = tx
+            transferFlows[txId] = MutableStateFlow(tx)
+            ids.add(txId)
+
+            val rxId = "rx-stress-$i"
+            val rx = TransferProgress(
+                id = rxId,
+                direction = "receive",
+                peerName = "L5P",
+                fileName = "0$i. Studio Master Track.flac",
+                state = "transferring",
+                bytesTransferred = (i * 3_100_000L) % total,
+                totalBytes = total,
+                speedBps = 5_200_000.0
+            )
+            map[rxId] = rx
+            pendingTransfers[rxId] = rx
+            transferFlows[rxId] = MutableStateFlow(rx)
+            ids.add(rxId)
+        }
+        _transfers.value = HashMap(map)
+        scope.launch {
+            while (true) {
+                delay(40L)
+                for (id in ids) {
+                    val cur = pendingTransfers[id] ?: continue
+                    val next = (cur.bytesTransferred + 262_144L) % total
+                    pendingTransfers[id] = cur.copy(bytesTransferred = next)
+                    dirtyTransferIds.add(id)
+                }
+            }
+        }
     }
     companion object {
         @Volatile

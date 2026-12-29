@@ -514,3 +514,18 @@ func TestWatchPeerWebSocketPushAndPresence(t *testing.T) {
 		t.Fatalf("expected ws peer offline after close, got %+v", after)
 	}
 }
+
+func TestNormalizeCodeDashless(t *testing.T) {
+	cases := map[string]string{
+		"abcd1234":    "abcd-1234",
+		"ABCD1234":    "abcd-1234",
+		" abcd 1234 ": "abcd-1234",
+		"abcd-1234":   "abcd-1234",
+		"ABCD-1234":   "abcd-1234",
+	}
+	for in, want := range cases {
+		if got := NormalizeCode(in); got != want {
+			t.Fatalf("NormalizeCode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

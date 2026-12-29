@@ -93,7 +93,6 @@ func TestPairTicketRoundTrip(t *testing.T) {
 	}
 }
 
-
 func TestPairTicketBinaryRoundTrip(t *testing.T) {
 	in := PairTicket{
 		Version:     PairVersion,

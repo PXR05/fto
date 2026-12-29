@@ -1,13 +1,14 @@
 package dev.pxr0.fto.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +43,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import kotlinx.coroutines.flow.StateFlow
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -54,6 +60,8 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,10 +73,15 @@ import dev.pxr0.fto.data.formatBytes
 import dev.pxr0.fto.data.shortHash
 import dev.pxr0.fto.qr.QrCodec
 import dev.pxr0.fto.ui.theme.FontMono
-import dev.pxr0.fto.ui.theme.MonoTracking
 import dev.pxr0.fto.ui.theme.FontSatoshi
 import dev.pxr0.fto.ui.theme.FtoColors
 import dev.pxr0.fto.ui.theme.FtoIcons
+import dev.pxr0.fto.ui.theme.MonoTracking
+
+private val PressSpring = spring<Float>(
+    dampingRatio = 0.65f,
+    stiffness = Spring.StiffnessMediumLow
+)
 
 @Composable
 fun FtoDivider(modifier: Modifier = Modifier) {
@@ -81,6 +94,62 @@ fun FtoDivider(modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun FtoOnlineDot(
+    online: Boolean,
+    modifier: Modifier = Modifier,
+    dotSize: Dp = 7.dp
+) {
+    val dotColor = if (online) FtoColors.Good else FtoColors.Dim
+    Box(
+        modifier = modifier
+            .size(dotSize)
+            .background(dotColor, CircleShape)
+    )
+}
+
+@Composable
+fun FtoPillBadge(
+    text: String,
+    active: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val bg by animateColorAsState(
+        targetValue = if (active) FtoColors.Accent.copy(alpha = 0.14f) else FtoColors.Surface2,
+        animationSpec = tween(160),
+        label = "pillBg"
+    )
+    val border by animateColorAsState(
+        targetValue = if (active) FtoColors.Accent.copy(alpha = 0.45f) else FtoColors.LineStrong,
+        animationSpec = tween(160),
+        label = "pillBorder"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (active) FtoColors.Accent else FtoColors.Muted,
+        animationSpec = tween(160),
+        label = "pillFg"
+    )
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(4.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            fontFamily = FontMono,
+            fontWeight = FontWeight.Medium,
+            fontSize = 9.sp,
+            lineHeight = 11.sp,
+            letterSpacing = MonoTracking,
+            color = fg,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 fun FtoProgressBar(
     progress: Float,
     modifier: Modifier = Modifier,
@@ -90,14 +159,9 @@ fun FtoProgressBar(
 ) {
     val indeterminate = progress < 0f
     val clamped = progress.coerceIn(0f, 1f)
-    val animatedProgress by animateFloatAsState(
-        targetValue = clamped,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "ftoProgress"
-    )
-    val sweep = if (indeterminate) {
+    val sweepState = if (indeterminate) {
         val infinite = rememberInfiniteTransition(label = "ftoProgressSweep")
-        val value by infinite.animateFloat(
+        infinite.animateFloat(
             initialValue = -0.35f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
@@ -106,16 +170,14 @@ fun FtoProgressBar(
             ),
             label = "ftoSweepPos"
         )
-        value
     } else {
-        0f
+        null
     }
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .clip(RoundedCornerShape(height))
     ) {
         val radius = CornerRadius(size.height / 2f, size.height / 2f)
         drawRoundRect(
@@ -124,7 +186,8 @@ fun FtoProgressBar(
             size = size,
             cornerRadius = radius
         )
-        if (indeterminate) {
+        if (sweepState != null) {
+            val sweep = sweepState.value
             val segW = size.width * 0.35f
             val left = (size.width * sweep).coerceAtLeast(0f)
             val right = (size.width * sweep + segW).coerceAtMost(size.width)
@@ -136,8 +199,8 @@ fun FtoProgressBar(
                     cornerRadius = radius
                 )
             }
-        } else if (animatedProgress > 0.002f) {
-            val fillW = (size.width * animatedProgress).coerceAtLeast(size.height)
+        } else if (clamped > 0.002f) {
+            val fillW = (size.width * clamped).coerceAtLeast(size.height)
             drawRoundRect(
                 color = color,
                 topLeft = Offset.Zero,
@@ -176,15 +239,19 @@ fun FtoPrimaryButton(
     enabled: Boolean = true,
     height: Dp = 52.dp
 ) {
+    val haptics = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.97f else 1f,
-        animationSpec = tween(durationMillis = 90),
+        targetValue = if (pressed && enabled) 0.965f else 1f,
+        animationSpec = PressSpring,
         label = "btnScale"
     )
     Button(
-        onClick = onClick,
+        onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
         enabled = enabled,
         interactionSource = interaction,
         modifier = modifier
@@ -229,8 +296,8 @@ fun FtoSecondaryButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.97f else 1f,
-        animationSpec = tween(durationMillis = 90),
+        targetValue = if (pressed && enabled) 0.965f else 1f,
+        animationSpec = PressSpring,
         label = "secBtnScale"
     )
     OutlinedButton(
@@ -245,7 +312,7 @@ fun FtoSecondaryButton(
             },
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, FtoColors.LineStrong),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = FtoColors.Surface2,
             contentColor = FtoColors.Ink,
@@ -260,7 +327,7 @@ fun FtoSecondaryButton(
             text = text,
             fontFamily = FontSatoshi,
             fontWeight = FontWeight.Medium,
-            fontSize = 15.sp,
+            fontSize = 14.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -277,8 +344,8 @@ fun FtoDangerButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = tween(durationMillis = 90),
+        targetValue = if (pressed) 0.965f else 1f,
+        animationSpec = PressSpring,
         label = "dangerBtnScale"
     )
     OutlinedButton(
@@ -328,7 +395,7 @@ fun FtoTextField(
             Text(
                 text = placeholder,
                 fontFamily = if (mono) FontMono else FontSatoshi,
-            letterSpacing = if (mono) MonoTracking else 0.sp,
+                letterSpacing = if (mono) MonoTracking else 0.sp,
                 fontSize = 14.sp,
                 color = FtoColors.Dim
             )
@@ -352,9 +419,13 @@ fun FtoSwitch(
     onCheckedChange: (Boolean) -> Unit,
     uncheckedTrack: Color = FtoColors.Surface2
 ) {
+    val haptics = LocalHapticFeedback.current
     Switch(
         checked = checked,
-        onCheckedChange = onCheckedChange,
+        onCheckedChange = { next ->
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onCheckedChange(next)
+        },
         colors = SwitchDefaults.colors(
             checkedThumbColor = FtoColors.Bg,
             checkedTrackColor = FtoColors.Ink,
@@ -485,31 +556,23 @@ fun TransferProgressRow(
     transfer: TransferProgress,
     onCancel: (String) -> Unit,
     onOpen: ((TransferProgress) -> Unit)? = null,
+    liveFlow: StateFlow<TransferProgress>? = null,
+    collectLiveProvider: () -> Boolean = { true },
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
+    LaunchedEffect(transfer.id, transfer.state) {
+        if (transfer.state == "completed") {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
+
     val statusColor = when (transfer.state) {
         "completed" -> FtoColors.Good
         "error", "rejected", "cancelled" -> FtoColors.Danger
         else -> FtoColors.Muted
     }
-    val progress = when {
-        transfer.totalBytes > 0L -> transfer.fraction
-        transfer.state in setOf("connecting", "handshaking", "waiting_for_peer", "verifying") -> -1f
-        else -> 0f
-    }
-    val metrics = when {
-        transfer.state == "completed" -> buildString {
-            if (transfer.peerName.isNotEmpty()) append("${transfer.peerName} · ")
-            append(formatBytes(transfer.bytesTransferred))
-            if (transfer.sha256.isNotEmpty()) append(" · ${shortHash(transfer.sha256)}")
-        }
-        transfer.error.isNotEmpty() -> transfer.error
-        else -> buildString {
-            if (transfer.peerName.isNotEmpty()) append("${transfer.peerName} · ")
-            append(formatBytes(transfer.bytesTransferred))
-            if (transfer.totalBytes > 0L) append(" / ${formatBytes(transfer.totalBytes)}")
-        }
-    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -533,40 +596,142 @@ fun TransferProgressRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = metrics,
-                    fontFamily = FontMono,
-                    fontSize = 11.sp,
-                    letterSpacing = MonoTracking,
-                    color = statusColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                TransferMetricsText(
+                    fallback = transfer,
+                    liveFlow = liveFlow,
+                    collectLiveProvider = collectLiveProvider,
+                    color = statusColor
                 )
             }
             if (transfer.isActive) {
                 Spacer(modifier = Modifier.width(10.dp))
-                FtoDangerButton(
-                    text = "Cancel",
-                    onClick = { onCancel(transfer.id) },
-                    height = 32.dp
-                )
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(FtoColors.Danger.copy(alpha = 0.12f))
+                        .border(1.dp, FtoColors.Danger.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .clickable { onCancel(transfer.id) }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Cancel",
+                        fontFamily = FontSatoshi,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = FtoColors.Danger,
+                        maxLines = 1
+                    )
+                }
             } else if (transfer.state == "completed" && onOpen != null) {
                 Spacer(modifier = Modifier.width(10.dp))
-                FtoSecondaryButton(
-                    text = "Open",
-                    onClick = { onOpen(transfer) },
-                    height = 32.dp
-                )
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(FtoColors.Surface2)
+                        .border(1.dp, FtoColors.LineStrong, RoundedCornerShape(10.dp))
+                        .clickable { onOpen.invoke(transfer) }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Open",
+                        fontFamily = FontSatoshi,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = FtoColors.Ink,
+                        maxLines = 1
+                    )
+                }
             }
         }
 
         if (transfer.isActive) {
             Spacer(modifier = Modifier.height(6.dp))
-            FtoProgressBar(
-                progress = progress,
-                height = 3.dp,
+            TransferLiveProgressBar(
+                fallback = transfer,
+                liveFlow = liveFlow,
+                collectLiveProvider = collectLiveProvider
+            )
+        }
+    }
+}
+
+@Composable
+private fun TransferMetricsText(
+    fallback: TransferProgress,
+    liveFlow: StateFlow<TransferProgress>?,
+    collectLiveProvider: () -> Boolean,
+    color: Color
+) {
+    val collectLive by remember(collectLiveProvider) { derivedStateOf { collectLiveProvider() } }
+    val t = if (collectLive && liveFlow != null) liveFlow.collectAsState().value else fallback
+    val metrics = when {
+        t.state == "completed" -> buildString {
+            if (t.peerName.isNotEmpty()) append("${t.peerName} · ")
+            append(formatBytes(t.bytesTransferred))
+            if (t.sha256.isNotEmpty()) append(" · ${shortHash(t.sha256)}")
+        }
+        t.error.isNotEmpty() -> t.error
+        else -> buildString {
+            if (t.peerName.isNotEmpty()) append("${t.peerName} · ")
+            append(formatBytes(t.bytesTransferred))
+            if (t.totalBytes > 0L) append(" / ${formatBytes(t.totalBytes)}")
+        }
+    }
+    Text(
+        text = metrics,
+        fontFamily = FontMono,
+        fontSize = 11.sp,
+        letterSpacing = MonoTracking,
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
+private fun TransferLiveProgressBar(
+    fallback: TransferProgress,
+    liveFlow: StateFlow<TransferProgress>?,
+    collectLiveProvider: () -> Boolean
+) {
+    val collectLive by remember(collectLiveProvider) { derivedStateOf { collectLiveProvider() } }
+    val liveState = if (collectLive && liveFlow != null) liveFlow.collectAsState() else null
+    val initialIndeterminate = fallback.totalBytes <= 0L &&
+        fallback.state in setOf("connecting", "handshaking", "waiting_for_peer", "verifying")
+    if (initialIndeterminate && (liveState?.value?.totalBytes ?: fallback.totalBytes) <= 0L) {
+        FtoProgressBar(
+            progress = -1f,
+            height = 3.dp,
+            color = FtoColors.Accent,
+            trackColor = FtoColors.LineStrong
+        )
+        return
+    }
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(3.dp)
+    ) {
+        val t = liveState?.value ?: fallback
+        val p = if (t.totalBytes > 0L) t.fraction.coerceIn(0f, 1f) else 0f
+        val radius = CornerRadius(size.height / 2f, size.height / 2f)
+        drawRoundRect(
+            color = FtoColors.LineStrong,
+            topLeft = Offset.Zero,
+            size = size,
+            cornerRadius = radius
+        )
+        if (p > 0.002f) {
+            val fillW = (size.width * p).coerceAtLeast(size.height)
+            drawRoundRect(
                 color = FtoColors.Accent,
-                trackColor = FtoColors.LineStrong
+                topLeft = Offset.Zero,
+                size = Size(fillW.coerceAtMost(size.width), size.height),
+                cornerRadius = radius
             )
         }
     }

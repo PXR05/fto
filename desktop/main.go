@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"log"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 
 	desktopui "fto/desktop/ui"
 	"fto/internal/config"
+	"fto/internal/updater"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -47,6 +50,7 @@ func uiDataDir(configDir string) string {
 }
 
 func main() {
+	updater.CleanupOldAll()
 	desktopui.RegisterFonts()
 
 	configDir, err := config.ConfigDir()
@@ -67,6 +71,15 @@ func main() {
 	appUI := desktopui.NewApp(backend)
 
 	var quitting atomic.Bool
+	appUI.SetRelaunchFunc(func() {
+		exe, err := os.Executable()
+		if err == nil && exe != "" {
+			cmd := exec.Command(exe)
+			_ = cmd.Start()
+		}
+		quitting.Store(true)
+		mygo.App.Quit()
+	})
 
 	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
 		quitting.Store(true)

@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fto/internal/config"
 	"bufio"
 	"bytes"
 	"context"
@@ -10,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"fto/internal/config"
 	"io"
 	"net"
 	"net/http"
@@ -29,17 +29,18 @@ type IPCInfo struct {
 }
 
 type StatusResponse struct {
-	Running     bool      `json:"running"`
-	PeerID      string    `json:"peer_id"`
-	ShortID     string    `json:"short_id"`
-	DeviceName  string    `json:"device_name"`
-	ListenAddr  string    `json:"listen_addr"`
-	LANEnabled  bool      `json:"lan_enabled"`
+	Running           bool      `json:"running"`
+	Version           string    `json:"version,omitempty"`
+	PeerID            string    `json:"peer_id"`
+	ShortID           string    `json:"short_id"`
+	DeviceName        string    `json:"device_name"`
+	ListenAddr        string    `json:"listen_addr"`
+	LANEnabled        bool      `json:"lan_enabled"`
 	SignalURL         string    `json:"signal_url,omitempty"`
 	SignalWSConnected bool      `json:"signal_ws_connected"`
-	OnlinePeers int       `json:"online_peers"`
-	InboxCount  int       `json:"inbox_count"`
-	StartedAt   time.Time `json:"started_at"`
+	OnlinePeers       int       `json:"online_peers"`
+	InboxCount        int       `json:"inbox_count"`
+	StartedAt         time.Time `json:"started_at"`
 }
 
 type PeerView struct {

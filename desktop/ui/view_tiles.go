@@ -93,16 +93,13 @@ func (a *App) viewTransferRow(id string) {
 				s.Grow(1),
 				s.SingleLine(true),
 			)
-			ui.Show(func() bool { return sig.Get().State == "completed" }, func() {
-				ui.Icon(iconCheck).Style(s.Width(13), s.Height(13), s.TextColor(colorGood), s.NoShrink(true))
-			})
 			ui.Show(func() bool {
 				tr := sig.Get()
 				return tr.State == "completed" && tr.SavedPath != ""
 			}, func() {
 				ui.ButtonBase().OnClick(func() {
 					a.openPath(sig.Peek().SavedPath)
-				}).Style(styleGhostIconBtn, s.PaddingX(6), s.PaddingY(3), s.NoShrink(true)).Children(func() {
+				}).Style(styleGhostIconBtn, s.Gap(6), s.PaddingX(8), s.PaddingY(4), s.NoShrink(true)).Children(func() {
 					ui.Icon(iconFolder).Style(s.Width(12), s.Height(12), s.TextColor(colorInk))
 					ui.Text("Open").Style(s.Font(fontDisplay), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colorInk))
 				})

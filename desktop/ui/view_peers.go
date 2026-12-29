@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"fto/internal/app"
+	"fto/internal/config"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -110,7 +111,9 @@ func (a *App) viewPeerRow(peer app.PeerView) {
 
 		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
 			if peer.Trusted {
-				a.viewAutoAcceptToggle(peerRef, peer.AutoAccept)
+				ui.Show(func() bool { return a.cfgPolicy.Get() != config.PolicyTrusted }, func() {
+					a.viewAutoAcceptToggle(peerRef, peer.AutoAccept)
+				})
 			} else {
 				iconButton(nil, 0, "Trust", func() {
 					a.trustDiscoveredPeer(peerRef)

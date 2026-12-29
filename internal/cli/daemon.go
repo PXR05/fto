@@ -62,6 +62,7 @@ func runDaemon(args []string) int {
 			fmt.Fprintf(os.Stderr, "daemon init failed: %v\n", err)
 			return 1
 		}
+		d.SetVersion(VersionString())
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 
@@ -125,6 +126,12 @@ func runDaemon(args []string) int {
 			return 1
 		}
 		fmt.Printf("fto daemon: running (%s)\n", config.BuildChannel)
+		if st.Version != "" {
+			fmt.Printf("Version:    %s\n", st.Version)
+			if VersionString() != "" && st.Version != VersionString() {
+				fmt.Printf("Warning:    daemon version (%s) differs from CLI (%s); restart daemon\n", st.Version, VersionString())
+			}
+		}
 		fmt.Printf("Device:     %s\n", st.DeviceName)
 		fmt.Printf("Peer ID:    %s (%s)\n", st.PeerID, st.ShortID)
 		fmt.Printf("Listen:     %s\n", st.ListenAddr)

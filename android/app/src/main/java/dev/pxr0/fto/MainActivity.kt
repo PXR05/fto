@@ -11,8 +11,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.EaseOut
-import androidx.compose.animation.core.EaseOutQuart
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -42,8 +40,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -88,8 +86,17 @@ import dev.pxr0.fto.ui.theme.FtoIcons
 import dev.pxr0.fto.ui.theme.FtoTheme
 import dev.pxr0.fto.update.AppUpdater
 import dev.pxr0.fto.update.UpdateState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onSizeChanged
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
 import kotlin.math.abs
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -100,8 +107,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val repo = FtoRepository.get(this)
+        val isStress = BuildConfig.DEBUG && intent?.getBooleanExtra("stress_test", false) == true
         val isShowcase = BuildConfig.DEBUG && intent?.getBooleanExtra("showcase", false) == true
-        if (isShowcase) {
+        if (isStress) {
+            repo.startMockStressLoad(8)
+        } else if (isShowcase) {
             repo.seedShowcaseData()
             window.decorView.post {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -127,7 +137,9 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
     val scope = rememberCoroutineScope()
     val requestedTab by repo.requestedTab.collectAsState()
 
-    val pagerState = rememberPagerState(initialPage = initialTab, pageCount = { 4 })
+    val selectedTabState = rememberSaveable { mutableIntStateOf(initialTab) }
+    val pageOffset = remember { Animatable(initialTab.toFloat()) }
+    var pagerWidthPx by remember { mutableFloatStateOf(1f) }
     var scanMode by remember { mutableStateOf(ScanMode.NONE) }
 
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -150,24 +162,26 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
         }
     }
 
-    var navJob by remember { mutableStateOf<Job?>(null) }
-    val navigateToTab = remember(pagerState, scope) {
+    val navigateToTab = remember(scope) {
         { next: Int ->
             val target = next.coerceIn(0, 3)
-            val distance = abs(target - pagerState.currentPage)
-            if (distance > 0) {
-                navJob?.cancel()
-                navJob = scope.launch {
-                    pagerState.animateScrollToPage(
-                        page = target,
-                        animationSpec = tween(
-                            durationMillis = 500,
-                            easing = EaseOutQuart
-                        )
+            selectedTabState.intValue = target
+            scope.launch {
+                pageOffset.animateTo(
+                    targetValue = target.toFloat(),
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = 420f
                     )
-                }
+                )
             }
+            Unit
         }
+    }
+    val dragState = rememberDraggableState { delta ->
+        val w = pagerWidthPx.coerceAtLeast(1f)
+        val next = (pageOffset.value - delta / w).coerceIn(0f, 3f)
+        scope.launch { pageOffset.snapTo(next) }
     }
 
     LaunchedEffect(requestedTab) {
@@ -187,34 +201,75 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
             .fillMaxSize()
             .background(FtoColors.Bg)
     ) {
-        HorizontalPager(
-            state = pagerState,
-            beyondViewportPageCount = 3,
+        val isSendActive = remember { { selectedTabState.intValue == 0 } }
+        val isReceiveActive = remember { { selectedTabState.intValue == 1 } }
+
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-        ) { page ->
-            when (page) {
-                0 -> SendTab(
-                    repo = repo,
-                    onLaunchFilePicker = launchFiles,
-                    onLaunchFolderPicker = launchFolder
+                .clipToBounds()
+                .onSizeChanged { sz -> if (sz.width > 0) pagerWidthPx = sz.width.toFloat() }
+                .draggable(
+                    orientation = Orientation.Horizontal,
+                    state = dragState,
+                    onDragStopped = { velocity ->
+                        val cur = pageOffset.value
+                        val target = when {
+                            velocity < -450f -> ceil(cur).toInt().coerceIn(0, 3)
+                            velocity > 450f -> floor(cur).toInt().coerceIn(0, 3)
+                            else -> cur.roundToInt().coerceIn(0, 3)
+                        }
+                        selectedTabState.intValue = target
+                        scope.launch {
+                            pageOffset.animateTo(
+                                targetValue = target.toFloat(),
+                                initialVelocity = (-velocity / pagerWidthPx.coerceAtLeast(1f)).coerceIn(-12f, 12f),
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = 420f
+                                )
+                            )
+                        }
+                    }
                 )
-                1 -> ReceiveTab(
-                    repo = repo,
-                    onOpenScanner = openReceiveScanner
-                )
-                2 -> PeersTab(
-                    repo = repo,
-                    onScanPeerQr = openPairScanner
-                )
-                3 -> SettingsTab(repo = repo)
+        ) {
+            for (page in 0..3) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val delta = page - pageOffset.value
+                            translationX = delta * size.width
+                            alpha = if (abs(delta) < 1f) 1f else 0f
+                        }
+                        .background(FtoColors.Bg)
+                ) {
+                    when (page) {
+                        0 -> SendTab(
+                            repo = repo,
+                            isActiveTabProvider = isSendActive,
+                            onLaunchFilePicker = launchFiles,
+                            onLaunchFolderPicker = launchFolder
+                        )
+                        1 -> ReceiveTab(
+                            repo = repo,
+                            isActiveTabProvider = isReceiveActive,
+                            onOpenScanner = openReceiveScanner
+                        )
+                        2 -> PeersTab(
+                            repo = repo,
+                            onScanPeerQr = openPairScanner
+                        )
+                        3 -> SettingsTab(repo = repo)
+                    }
+                }
             }
         }
 
         NavBarHost(
             repo = repo,
-            activeTabProvider = { pagerState.targetPage },
+            activeTabProvider = { selectedTabState.intValue },
             onSelect = navigateToTab,
             modifier = Modifier.align(Alignment.BottomCenter)
         )
@@ -246,19 +301,19 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
                                 when (scanned.kind) {
                                     "pair" -> {
                                         repo.trustPeer(scanned.value, scanned.name)
-                                        pagerState.animateScrollToPage(2)
+                                        navigateToTab(2)
                                     }
                                     "offer", "code" -> {
                                         repo.joinOneOff(scanned.value)
-                                        pagerState.animateScrollToPage(1)
+                                        navigateToTab(1)
                                     }
                                     else -> {
                                         if (mode == ScanMode.PAIR) {
                                             repo.trustPeer(scanned.value)
-                                            pagerState.animateScrollToPage(2)
+                                            navigateToTab(2)
                                         } else {
                                             repo.joinOneOff(scanned.value)
-                                            pagerState.animateScrollToPage(1)
+                                            navigateToTab(1)
                                         }
                                     }
                                 }
@@ -277,6 +332,7 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
 @Composable
 private fun SendTab(
     repo: FtoRepository,
+    isActiveTabProvider: () -> Boolean,
     onLaunchFilePicker: () -> Unit,
     onLaunchFolderPicker: () -> Unit
 ) {
@@ -289,6 +345,7 @@ private fun SendTab(
     val outbound = remember(transfers) {
         transfers.values.filter { it.direction == "send" }.sortedByDescending { it.id }
     }
+    val flowProvider = remember(repo) { { id: String -> repo.transferFlow(id) } }
     val onRemoveFile = remember(repo) { { uri: android.net.Uri -> repo.removeSelectedFile(uri) } }
     val onRemoveFolder = remember(repo) { { name: String -> repo.removeSelectedFolder(name) } }
     val onClearFiles = remember(repo) { { repo.clearSelectedFiles() } }
@@ -304,6 +361,8 @@ private fun SendTab(
         oneOffLoading = oneOffLoading,
         sendingToPeer = sendingToPeer,
         outboundTransfers = outbound,
+        transferFlowProvider = flowProvider,
+        isActiveTabProvider = isActiveTabProvider,
         onLaunchFilePicker = onLaunchFilePicker,
         onLaunchFolderPicker = onLaunchFolderPicker,
         onRemoveFile = onRemoveFile,
@@ -319,6 +378,7 @@ private fun SendTab(
 @Composable
 private fun ReceiveTab(
     repo: FtoRepository,
+    isActiveTabProvider: () -> Boolean,
     onOpenScanner: () -> Unit
 ) {
     val inbox by repo.inbox.collectAsState()
@@ -327,6 +387,7 @@ private fun ReceiveTab(
     val inbound = remember(transfers) {
         transfers.values.filter { it.direction == "receive" }.sortedByDescending { it.id }
     }
+    val flowProvider = remember(repo) { { id: String -> repo.transferFlow(id) } }
     val onRespondInbox = remember(repo) { { id: String, accept: Boolean -> repo.respondInbox(id, accept) } }
     val onJoinOneOff = remember(repo) { { code: String -> repo.joinOneOff(code) } }
     val onCancelTransfer = remember(repo) { { id: String -> repo.cancelTransfer(id) } }
@@ -334,6 +395,8 @@ private fun ReceiveTab(
     ReceiveScreen(
         inbox = inbox,
         inboundTransfers = inbound,
+        transferFlowProvider = flowProvider,
+        isActiveTabProvider = isActiveTabProvider,
         joiningOneOff = joiningOneOff,
         onRespondInbox = onRespondInbox,
         onJoinOneOff = onJoinOneOff,
@@ -362,6 +425,7 @@ private fun PeersTab(
 
     PeersScreen(
         deviceName = status.deviceName.ifBlank { settings.deviceName },
+        acceptPolicy = settings.policy,
         peers = peers,
         isRefreshing = isRefreshingPeers,
         pairTicket = pairTicket,

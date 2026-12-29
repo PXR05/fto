@@ -25,11 +25,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 class FtoTransferService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var multicastLock: WifiManager.MulticastLock? = null
     private lateinit var nm: NotificationManager
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureChannels()
         acquireMulticastLock()
@@ -65,6 +66,7 @@ class FtoTransferService : Service() {
         stopSelf(startId)
     }
     override fun onDestroy() {
+        isRunning = false
         scope.cancel()
         releaseMulticastLock()
         super.onDestroy()
@@ -73,6 +75,9 @@ class FtoTransferService : Service() {
     private fun observeTransfers() {
         val repo = FtoRepository.get(applicationContext)
         scope.launch {
+            var lastProgressNotifyMs = 0L
+            var lastProgressKey = ""
+            var lastInboxId = ""
             combine(
                 repo.transfers,
                 repo.inbox,
@@ -80,14 +85,25 @@ class FtoTransferService : Service() {
             ) { transfers, inbox, oneOff ->
                 Triple(transfers.values.filter { it.isActive }, inbox, oneOff)
             }.collect { (activeTransfers, inbox, oneOff) ->
-                if (inbox.isNotEmpty()) {
-                    nm.notify(INBOX_NOTIFICATION_ID, buildInboxNotification(inbox.first()))
-                } else {
-                    nm.cancel(INBOX_NOTIFICATION_ID)
+                val inboxId = inbox.firstOrNull()?.id.orEmpty()
+                if (inboxId != lastInboxId) {
+                    lastInboxId = inboxId
+                    if (inbox.isNotEmpty()) {
+                        nm.notify(INBOX_NOTIFICATION_ID, buildInboxNotification(inbox.first()))
+                    } else {
+                        nm.cancel(INBOX_NOTIFICATION_ID)
+                    }
                 }
                 when {
                     activeTransfers.isNotEmpty() -> {
-                        nm.notify(TRANSFER_NOTIFICATION_ID, buildProgressNotification(activeTransfers.first()))
+                        val first = activeTransfers.first()
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        val key = "${first.id}:${first.state}"
+                        if (key != lastProgressKey || now - lastProgressNotifyMs >= 500L) {
+                            lastProgressKey = key
+                            lastProgressNotifyMs = now
+                            nm.notify(TRANSFER_NOTIFICATION_ID, buildProgressNotification(first))
+                        }
                     }
                     oneOff != null -> {
                         nm.notify(
@@ -258,7 +274,11 @@ class FtoTransferService : Service() {
         const val ACTION_REJECT_INBOX = "dev.pxr0.fto.action.REJECT_INBOX"
         const val EXTRA_TRANSFER_ID = "transfer_id"
         const val EXTRA_INBOX_ID = "inbox_id"
+        @Volatile
+        private var isRunning = false
+
         fun ensureRunning(context: Context) {
+            if (isRunning) return
             val intent = Intent(context, FtoTransferService::class.java).apply {
                 action = ACTION_START
             }

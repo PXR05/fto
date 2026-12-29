@@ -23,6 +23,7 @@ type App struct {
 	uiCtx       *ui.Context
 	rootCtx     context.Context
 	onNotify    func(title, body string)
+	onRelaunch  func()
 	seenInbox   map[string]struct{}
 	activeOneOf *OneOffHandle
 	oneOffGen   uint64
@@ -40,14 +41,14 @@ type App struct {
 	transferByID map[string]*ui.Signal[app.TransferProgressEvent]
 	peers        *ui.Signal[[]app.PeerView]
 
-	selectedPaths *ui.Signal[[]string]
-	dragHover     *ui.Signal[bool]
-	targetPeer    *ui.Signal[string]
-	compress      *ui.Signal[bool]
-	sending       *ui.Signal[bool]
-	oneOffActive  *ui.Signal[bool]
-	oneOffCode    *ui.Signal[string]
-	oneOffTicket  *ui.Signal[string]
+	selectedPaths    *ui.Signal[[]string]
+	dragHover        *ui.Signal[bool]
+	targetPeer       *ui.Signal[string]
+	compress         *ui.Signal[bool]
+	sending          *ui.Signal[bool]
+	oneOffActive     *ui.Signal[bool]
+	oneOffCode       *ui.Signal[string]
+	oneOffTicket     *ui.Signal[string]
 	oneOffQR         *ui.Signal[*ui.Bitmap]
 	oneOffTransferID *ui.Signal[string]
 
@@ -69,6 +70,11 @@ type App struct {
 	cfgEnableLAN           *ui.Signal[bool]
 	cfgEnableNATMap        *ui.Signal[bool]
 	cfgEnableBirthdayPunch *ui.Signal[bool]
+
+	updateState    *ui.Signal[string]
+	updateLatest   *ui.Signal[string]
+	updateProgress *ui.Signal[float64]
+	updateMessage  *ui.Signal[string]
 }
 
 func NewApp(backend Backend) *App {
@@ -116,6 +122,10 @@ func NewApp(backend Backend) *App {
 		cfgEnableLAN:           ui.NewSignal(true),
 		cfgEnableNATMap:        ui.NewSignal(true),
 		cfgEnableBirthdayPunch: ui.NewSignal(true),
+		updateState:            ui.NewSignal("idle"),
+		updateLatest:           ui.NewSignal(""),
+		updateProgress:         ui.NewSignal(0.0),
+		updateMessage:          ui.NewSignal(""),
 	}
 }
 
@@ -181,6 +191,9 @@ func (a *App) Start(ctx context.Context) {
 	}
 	a.loadInitial(ctx)
 	go a.runEventLoop(ctx)
+	if !config.IsDev() {
+		a.checkForUpdates(true)
+	}
 }
 
 func (a *App) loadInitial(ctx context.Context) {
@@ -771,4 +784,3 @@ func (a *App) railItem(id, label string, ic *ui.SVG) {
 			}
 		})
 }
-

@@ -25,7 +25,7 @@ func VersionString() string {
 }
 
 func Execute(args []string) int {
-	updater.CleanupOld()
+	updater.CleanupOldAll()
 
 	if len(args) > 0 {
 		switch args[0] {

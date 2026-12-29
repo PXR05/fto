@@ -10,7 +10,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
@@ -46,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.pxr0.fto.data.InboxItem
 import dev.pxr0.fto.data.TransferProgress
+import kotlinx.coroutines.flow.StateFlow
 import dev.pxr0.fto.data.formatBytes
 import dev.pxr0.fto.ui.components.CodeInputRow
 import dev.pxr0.fto.ui.components.FtoDangerButton
@@ -66,6 +66,8 @@ import dev.pxr0.fto.util.pasteText
 fun ReceiveScreen(
     inbox: List<InboxItem>,
     inboundTransfers: List<TransferProgress>,
+    transferFlowProvider: (String) -> StateFlow<TransferProgress>? = { null },
+    isActiveTabProvider: () -> Boolean = { true },
     joiningOneOff: Boolean,
     onRespondInbox: (String, Boolean) -> Unit,
     onJoinOneOff: (String) -> Unit,
@@ -157,7 +159,14 @@ fun ReceiveScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .animateItem()
+                                    .animateItem(
+                                        fadeInSpec = tween(200, easing = FastOutSlowInEasing),
+                                        placementSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        ),
+                                        fadeOutSpec = tween(140, easing = FastOutSlowInEasing)
+                                    )
                                     .padding(vertical = 8.dp)
                             ) {
                                 Text(
@@ -216,21 +225,12 @@ fun ReceiveScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                         }
                         items(inboundTransfers, key = { it.id }, contentType = { "tx" }) { tx ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animateItem(
-                                        fadeInSpec = tween(180, easing = FastOutSlowInEasing),
-                                        placementSpec = spring(
-                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                            stiffness = Spring.StiffnessMediumLow
-                                        ),
-                                        fadeOutSpec = tween(130, easing = FastOutSlowInEasing)
-                                    )
-                            ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 TransferProgressRow(
                                     transfer = tx,
                                     onCancel = onCancelTransfer,
+                                    liveFlow = transferFlowProvider(tx.id),
+                                    collectLiveProvider = isActiveTabProvider,
                                     onOpen = { openSavedTransfer(context, it.savedPath, it.fileName) }
                                 )
                                 FtoDivider()

@@ -94,6 +94,41 @@ func (a *App) viewSettings() {
 						return "--"
 					}).Style(styleMonoDim)
 				})
+				runtimeRow("Version", func() {
+					ui.Text(func() string {
+						cur := a.currentVersion()
+						if dv := a.status.Get().Version; dv != "" && dv != cur {
+							return cur + " (daemon " + dv + ")"
+						}
+						return cur
+					}).Style(s.Font(fontMono), s.FontSize(11), s.LetterSpacing(-0.4), s.TextColor(func() s.Color {
+						cur := a.currentVersion()
+						if dv := a.status.Get().Version; dv != "" && dv != cur {
+							return colorDanger
+						}
+						return colorDim
+					}))
+				})
+				ui.Show(func() bool { return a.updateMessage.Get() != "" }, func() {
+					ui.Text(a.updateMessage.Get).Style(s.Font(fontMono), s.FontSize(11), s.LetterSpacing(-0.4), s.TextColor(func() s.Color {
+						switch a.updateState.Get() {
+						case "available":
+							return colorAccent
+						case "error":
+							return colorDanger
+						default:
+							return colorMuted
+						}
+					}))
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.PaddingTop(4)).Children(func() {
+					ui.Show(func() bool { return a.updateState.Get() == "available" }, func() {
+						actionCardButton(true, iconRefresh, "Update & Restart", a.applyDesktopUpdate, s.Grow(1), s.PaddingY(8), s.Justify(s.Center))
+					})
+					ui.Show(func() bool { return a.updateState.Get() != "available" && a.updateState.Get() != "downloading" }, func() {
+						actionCardButton(false, iconRefresh, "Check for updates", func() { a.checkForUpdates(false) }, s.Grow(1), s.PaddingY(8), s.Justify(s.Center))
+					})
+				})
 			})
 		})
 	})

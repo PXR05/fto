@@ -2,21 +2,17 @@ package dev.pxr0.fto.ui
 
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,8 +40,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,9 +52,11 @@ import dev.pxr0.fto.data.OneOffSessionState
 import dev.pxr0.fto.data.PeerItem
 import dev.pxr0.fto.data.SelectedFile
 import dev.pxr0.fto.data.TransferProgress
+import kotlinx.coroutines.flow.StateFlow
 import dev.pxr0.fto.data.formatBytes
 import dev.pxr0.fto.ui.components.FtoDangerButton
 import dev.pxr0.fto.ui.components.FtoDivider
+import dev.pxr0.fto.ui.components.FtoOnlineDot
 import dev.pxr0.fto.ui.components.FtoPrimaryButton
 import dev.pxr0.fto.ui.components.FtoProgressBar
 import dev.pxr0.fto.ui.components.FtoSecondaryButton
@@ -95,6 +95,8 @@ fun SendScreen(
     oneOffLoading: Boolean,
     sendingToPeer: Boolean,
     outboundTransfers: List<TransferProgress>,
+    transferFlowProvider: (String) -> StateFlow<TransferProgress>? = { null },
+    isActiveTabProvider: () -> Boolean = { true },
     onLaunchFilePicker: () -> Unit,
     onLaunchFolderPicker: () -> Unit,
     onRemoveFile: (Uri) -> Unit,
@@ -217,10 +219,70 @@ fun SendScreen(
                                     )
                                 }
                                 else -> if (activeTx != null) {
-                                    TransferProgressRow(
-                                        transfer = activeTx,
-                                        onCancel = { onCancelTransfer(activeTx.id) }
-                                    )
+                                    val txProgress = when {
+                                        activeTx.totalBytes > 0L -> activeTx.fraction
+                                        activeTx.state in setOf("connecting", "handshaking", "waiting_for_peer", "verifying") -> -1f
+                                        else -> 0f
+                                    }
+                                    val pctText = if (activeTx.totalBytes > 0L) {
+                                        "${(activeTx.fraction * 100f).toInt().coerceIn(0, 100)}%"
+                                    } else {
+                                        activeTx.state.replace('_', ' ').replaceFirstChar { it.uppercase() }
+                                    }
+                                    val detailText = buildString {
+                                        if (activeTx.peerName.isNotEmpty()) append("${activeTx.peerName} · ")
+                                        append(formatBytes(activeTx.bytesTransferred))
+                                        if (activeTx.totalBytes > 0L) append(" / ${formatBytes(activeTx.totalBytes)}")
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(FtoColors.Surface)
+                                            .border(1.dp, FtoColors.Line, RoundedCornerShape(16.dp))
+                                            .padding(20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = activeTx.fileName.ifBlank { "Sending" },
+                                                fontFamily = FontSatoshi,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 16.sp,
+                                                color = FtoColors.Ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Text(
+                                                text = pctText,
+                                                fontFamily = FontMono,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                letterSpacing = MonoTracking,
+                                                color = if (activeTx.state == "completed") FtoColors.Good else FtoColors.Accent
+                                            )
+                                        }
+                                        FtoProgressBar(
+                                            progress = if (activeTx.state == "completed") 1f else txProgress,
+                                            height = 6.dp,
+                                            color = if (activeTx.state == "completed") FtoColors.Good else FtoColors.Accent
+                                        )
+                                        Text(
+                                            text = if (activeTx.error.isNotEmpty()) activeTx.error else detailText,
+                                            fontFamily = FontMono,
+                                            fontSize = 12.sp,
+                                            letterSpacing = MonoTracking,
+                                            color = if (activeTx.error.isNotEmpty()) FtoColors.Danger else FtoColors.Muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -230,25 +292,47 @@ fun SendScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (session != null) {
-                            FtoSecondaryButton(
-                                text = "Copy code",
-                                icon = FtoIcons.Copy,
-                                onClick = { context.copyText("FTO code", session.code) },
-                                modifier = Modifier.weight(1f)
-                            )
-                            FtoDangerButton(
-                                text = "Cancel",
-                                onClick = onCancelOneOff,
-                                height = 52.dp
-                            )
-                        } else {
-                            FtoDangerButton(
-                                text = "Cancel",
-                                onClick = onCancelOneOff,
-                                modifier = Modifier.fillMaxWidth(),
-                                height = 52.dp
-                            )
+                        when {
+                            activeTx != null && activeTx.state == "completed" -> {
+                                FtoPrimaryButton(
+                                    text = "Done",
+                                    onClick = onCancelOneOff,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    height = 52.dp
+                                )
+                            }
+                            activeTx != null -> {
+                                FtoDangerButton(
+                                    text = "Cancel transfer",
+                                    onClick = {
+                                        onCancelTransfer(activeTx.id)
+                                        onCancelOneOff()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    height = 52.dp
+                                )
+                            }
+                            session != null -> {
+                                FtoSecondaryButton(
+                                    text = "Copy code",
+                                    icon = FtoIcons.Copy,
+                                    onClick = { context.copyText("FTO code", session.code) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FtoDangerButton(
+                                    text = "Cancel",
+                                    onClick = onCancelOneOff,
+                                    height = 52.dp
+                                )
+                            }
+                            else -> {
+                                FtoDangerButton(
+                                    text = "Cancel",
+                                    onClick = onCancelOneOff,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    height = 52.dp
+                                )
+                            }
                         }
                     }
                 }
@@ -376,14 +460,7 @@ fun SendScreen(
                                 key = { it.key },
                                 contentType = { if (it is SendQueueEntry.FolderEntry) "folder" else "file" }
                             ) { entry ->
-                                val itemMod = Modifier.animateItem(
-                                    fadeInSpec = tween(160, easing = FastOutSlowInEasing),
-                                    placementSpec = spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    ),
-                                    fadeOutSpec = tween(120, easing = FastOutSlowInEasing)
-                                )
+                                val itemMod = Modifier
                                 when (entry) {
                                     is SendQueueEntry.FolderEntry -> {
                                         val meta = remember(entry.fileCount, entry.totalSize) {
@@ -485,19 +562,8 @@ fun SendScreen(
                                 }
                             }
                             items(outboundTransfers, key = { it.id }, contentType = { "tx" }) { tx ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .animateItem(
-                                            fadeInSpec = tween(180, easing = FastOutSlowInEasing),
-                                            placementSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            ),
-                                            fadeOutSpec = tween(130, easing = FastOutSlowInEasing)
-                                        )
-                                ) {
-                                    TransferProgressRow(transfer = tx, onCancel = onCancelTransfer)
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    TransferProgressRow(transfer = tx, onCancel = onCancelTransfer, liveFlow = transferFlowProvider(tx.id), collectLiveProvider = isActiveTabProvider)
                                     FtoDivider()
                                 }
                             }
@@ -510,10 +576,8 @@ fun SendScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 8.dp),
                         transitionSpec = {
-                            (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                                scaleIn(tween(200, easing = FastOutSlowInEasing), initialScale = 0.98f) togetherWith
-                                fadeOut(tween(120)))
-                                .using(SizeTransform(clip = false))
+                            fadeIn(tween(140, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(100, easing = FastOutSlowInEasing))
                         },
                         label = "sendBottom"
                     ) { emptyQueue ->
@@ -535,67 +599,86 @@ fun SendScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             } else {
-                                AnimatedVisibility(
-                                    visible = sendingToPeer,
-                                    enter = expandVertically(
-                                        spring(
-                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                            stiffness = Spring.StiffnessMediumLow
-                                        )
-                                    ) + fadeIn(tween(180)),
-                                    exit = shrinkVertically(
-                                        spring(
-                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        )
-                                    ) + fadeOut(tween(130))
-                                ) {
-                                    FtoProgressBar(progress = -1f, height = 4.dp)
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    FtoSecondaryButton(
-                                        text = "Add files",
-                                        onClick = onLaunchFilePicker,
-                                        enabled = !sendingToPeer,
-                                        modifier = Modifier.weight(1f),
-                                        height = 44.dp
-                                    )
-                                    FtoSecondaryButton(
-                                        text = "Folder",
-                                        onClick = onLaunchFolderPicker,
-                                        enabled = !sendingToPeer,
-                                        modifier = Modifier.weight(1f),
-                                        height = 44.dp
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (activeTarget != null) {
-                                        FtoPrimaryButton(
-                                            text = if (sendingToPeer) "Sending..." else "Send to ${activeTarget.name}",
-                                            icon = if (sendingToPeer) null else FtoIcons.Send,
-                                            onClick = { onSendToPeer(activeTarget.id.ifBlank { activeTarget.name }, compress) },
-                                            enabled = !sendingToPeer,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        FtoSecondaryButton(
-                                            text = "Code",
-                                            icon = FtoIcons.Qr,
-                                            onClick = { onHostOneOff(compress) },
-                                            enabled = !sendingToPeer
-                                        )
+                                AnimatedContent(
+                                    targetState = sendingToPeer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp),
+                                    transitionSpec = {
+                                        fadeIn(tween(130, easing = FastOutSlowInEasing)) togetherWith
+                                            fadeOut(tween(90, easing = FastOutSlowInEasing))
+                                    },
+                                    label = "sendSecondarySlot"
+                                ) { isSending ->
+                                    if (isSending) {
+                                        Column(
+                                            modifier = Modifier.fillMaxSize(),
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Text(
+                                                text = "Connecting...",
+                                                fontFamily = FontMono,
+                                                fontSize = 11.sp,
+                                                letterSpacing = MonoTracking,
+                                                color = FtoColors.Muted
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            FtoProgressBar(progress = -1f, height = 4.dp)
+                                        }
                                     } else {
-                                        FtoPrimaryButton(
-                                            text = "Get code",
-                                            icon = FtoIcons.Qr,
-                                            onClick = { onHostOneOff(compress) },
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            FtoSecondaryButton(
+                                                text = "Add files",
+                                                onClick = onLaunchFilePicker,
+                                                modifier = Modifier.weight(1f),
+                                                height = 44.dp
+                                            )
+                                            FtoSecondaryButton(
+                                                text = "Folder",
+                                                onClick = onLaunchFolderPicker,
+                                                modifier = Modifier.weight(1f),
+                                                height = 44.dp
+                                            )
+                                        }
+                                    }
+                                }
+                                AnimatedContent(
+                                    targetState = Triple(activeTarget?.id, activeTarget?.name, sendingToPeer),
+                                    transitionSpec = {
+                                        fadeIn(tween(130, easing = FastOutSlowInEasing)) togetherWith
+                                            fadeOut(tween(90, easing = FastOutSlowInEasing))
+                                    },
+                                    label = "sendCtaRow"
+                                ) { (targetId, targetName, isSending) ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (targetId != null && targetName != null) {
+                                            FtoPrimaryButton(
+                                                text = if (isSending) "Sending..." else "Send to $targetName",
+                                                icon = if (isSending) null else FtoIcons.Send,
+                                                onClick = { onSendToPeer(targetId.ifBlank { targetName }, compress) },
+                                                enabled = !isSending,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            FtoSecondaryButton(
+                                                text = "Code",
+                                                icon = FtoIcons.Qr,
+                                                onClick = { onHostOneOff(compress) },
+                                                enabled = !isSending
+                                            )
+                                        } else {
+                                            FtoPrimaryButton(
+                                                text = "Get code",
+                                                icon = FtoIcons.Qr,
+                                                onClick = { onHostOneOff(compress) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -668,19 +751,25 @@ private fun SendPeerRow(
     onSelect: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
+    val bg = if (picked) FtoColors.Surface2 else FtoColors.Bg
+    val borderColor = if (picked) FtoColors.Accent.copy(alpha = 0.65f) else FtoColors.Line
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
+            .padding(vertical = 3.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (picked) FtoColors.Surface2 else FtoColors.Bg)
-            .border(
-                1.dp,
-                if (picked) FtoColors.Muted else FtoColors.Line,
-                RoundedCornerShape(12.dp)
+            .background(bg)
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .clickable(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSelect()
+                }
             )
-            .clickable(onClick = onSelect)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -689,20 +778,15 @@ private fun SendPeerRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            FtoOnlineDot(online = online, dotSize = 6.dp)
             Text(
                 text = name,
                 fontFamily = FontSatoshi,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
                 fontSize = 15.sp,
                 color = FtoColors.Ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
-            )
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(if (online) FtoColors.Good else FtoColors.Dim)
             )
         }
         Text(
@@ -710,7 +794,7 @@ private fun SendPeerRow(
             fontFamily = FontMono,
             fontSize = 11.sp,
             letterSpacing = MonoTracking,
-            color = FtoColors.Dim
+            color = if (picked) FtoColors.Muted else FtoColors.Dim
         )
     }
 }

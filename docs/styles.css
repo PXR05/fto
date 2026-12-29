@@ -376,7 +376,12 @@ h1 {
   block-size: auto;
 }
 
+.link-svg-mobile {
+  display: none;
+}
+
 .chunk-pulse,
+.chunk-pulse-v,
 .sig-dot {
   opacity: 0;
 }
@@ -396,6 +401,14 @@ h1 {
     opacity: 0.85;
     animation: chunk-flow 3s linear infinite -1.5s;
   }
+  .cv1 {
+    opacity: 0.9;
+    animation: chunk-flow-v 2.6s linear infinite;
+  }
+  .cv2 {
+    opacity: 0.85;
+    animation: chunk-flow-v 2.6s linear infinite -1.3s;
+  }
   .sig-dot {
     animation: sig-fade 4s ease-out infinite;
   }
@@ -407,6 +420,15 @@ h1 {
   }
   to {
     stroke-dashoffset: -572;
+  }
+}
+
+@keyframes chunk-flow-v {
+  from {
+    stroke-dashoffset: 44;
+  }
+  to {
+    stroke-dashoffset: -174;
   }
 }
 
@@ -474,7 +496,7 @@ h1 {
 }
 
 .preview-placeholder-inner h3 {
-  font-family: var(--font-display);
+  font-family: var(--display);
   font-size: 1.25rem;
   font-weight: 600;
   color: var(--ink);
@@ -495,7 +517,7 @@ h1 {
   border: 1px solid var(--line-strong);
   background: var(--surface-2, #111318);
   color: var(--accent);
-  font-family: var(--font-mono);
+  font-family: var(--mono);
   font-size: 11px;
   font-weight: 500;
   font-size: 12px;
@@ -775,7 +797,19 @@ h2 {
     inline-size: min(100% - 32px, 1100px);
   }
   .hero {
-    padding-block: 52px 40px;
+    padding-block: 44px 36px;
+    gap: 28px;
+  }
+  .hero-visual {
+    padding-block: 4px 0;
+  }
+  .link-svg-desktop {
+    display: none;
+  }
+  .link-svg-mobile {
+    display: block;
+    max-inline-size: 360px;
+    margin-inline: auto;
   }
   .ledger-row {
     grid-template-columns: minmax(0, 1fr);
@@ -961,5 +995,6 @@ h2 {
   .preview-grid-mobile {
     grid-template-columns: minmax(0, 1fr);
     max-inline-size: 360px;
+    margin-inline: auto;
   }
 }
