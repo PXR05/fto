@@ -51,6 +51,10 @@ type Backend interface {
 	TrustPeer(ctx context.Context, req app.TrustRequest) error
 	RemovePeer(ctx context.Context, idOrName string) error
 	SetAutoAccept(ctx context.Context, idOrName string, enabled bool) error
+	SetTrustTier(ctx context.Context, idOrName, tier string) error
+	RespondTrustRequest(ctx context.Context, peerID string, accept bool) error
+	SendText(ctx context.Context, req app.SendTextRequest) (*app.SendResult, error)
+	Prewarm(ctx context.Context)
 	PairTicket(ctx context.Context) (string, error)
 	Inbox(ctx context.Context) ([]app.InboxItem, error)
 	RespondInbox(ctx context.Context, id string, accept bool, destDir string) error
@@ -130,6 +134,22 @@ func (b *localBackend) RemovePeer(_ context.Context, idOrName string) error {
 
 func (b *localBackend) SetAutoAccept(_ context.Context, idOrName string, enabled bool) error {
 	return b.engine.SetAutoAccept(idOrName, enabled)
+}
+
+func (b *localBackend) SetTrustTier(_ context.Context, idOrName, tier string) error {
+	return b.engine.SetTrustTier(idOrName, tier)
+}
+
+func (b *localBackend) RespondTrustRequest(_ context.Context, peerID string, accept bool) error {
+	return b.engine.RespondTrustRequest(peerID, accept)
+}
+
+func (b *localBackend) SendText(ctx context.Context, req app.SendTextRequest) (*app.SendResult, error) {
+	return b.engine.SendText(ctx, req)
+}
+
+func (b *localBackend) Prewarm(ctx context.Context) {
+	b.engine.Prewarm(ctx)
 }
 
 func (b *localBackend) PairTicket(_ context.Context) (string, error) {
@@ -275,8 +295,24 @@ func (b *ipcBackend) RespondInbox(ctx context.Context, id string, accept bool, d
 	return b.client.RespondInbox(ctx, id, accept, destDir)
 }
 
+func (b *ipcBackend) SetTrustTier(ctx context.Context, idOrName, tier string) error {
+	return b.client.SetTrustTier(ctx, idOrName, tier)
+}
+
+func (b *ipcBackend) RespondTrustRequest(ctx context.Context, peerID string, accept bool) error {
+	return b.client.RespondTrust(ctx, peerID, accept)
+}
+
 func (b *ipcBackend) SendToPeer(ctx context.Context, req app.SendRequest) (*app.SendResult, error) {
 	return b.client.Send(ctx, req)
+}
+
+func (b *ipcBackend) SendText(ctx context.Context, req app.SendTextRequest) (*app.SendResult, error) {
+	return b.client.SendText(ctx, req)
+}
+
+func (b *ipcBackend) Prewarm(ctx context.Context) {
+	_ = b.client.Prewarm(ctx)
 }
 
 func (b *ipcBackend) transferCfg(compress bool) config.Config {

@@ -41,17 +41,78 @@ type PeerInfo struct {
 }
 
 type Beacon struct {
-	Version     int    `json:"v"`
-	Name        string `json:"n"`
-	Fingerprint string `json:"fp"`
-	PublicKey   string `json:"pk"`
-	QUICPort    int    `json:"p"`
-	Timestamp   int64  `json:"ts"`
-	Signature   string `json:"sig"`
+	Version     int      `json:"v"`
+	Name        string   `json:"n"`
+	Fingerprint string   `json:"fp"`
+	PublicKey   string   `json:"pk"`
+	QUICPort    int      `json:"p"`
+	Addrs       []string `json:"addrs,omitempty"`
+	Timestamp   int64    `json:"ts"`
+	Signature   string   `json:"sig"`
 }
 
 func (b Beacon) signPayload() []byte {
 	return []byte(fmt.Sprintf("FTOP|%d|%s|%s|%d|%d", b.Version, b.Name, b.Fingerprint, b.QUICPort, b.Timestamp))
+}
+
+func isRoutableDirectIP(ip net.IP) bool {
+	return ip != nil && !ip.IsLoopback() && !ip.IsUnspecified() && !ip.IsMulticast() && !ip.IsLinkLocalUnicast()
+}
+
+func beaconDirectAddrs(quicPort int) []string {
+	if quicPort <= 0 || quicPort > 65535 {
+		return nil
+	}
+	portStr := strconv.Itoa(quicPort)
+	seen := make(map[string]bool)
+	var out []string
+	for _, entry := range signaling.DirectIPs() {
+		if !isRoutableDirectIP(entry.IP) {
+			continue
+		}
+		addr := net.JoinHostPort(entry.IP.String(), portStr)
+		if seen[addr] {
+			continue
+		}
+		seen[addr] = true
+		out = append(out, addr)
+		if len(out) >= 8 {
+			break
+		}
+	}
+	return out
+}
+
+func validateBeaconAddrs(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, item := range raw {
+		host, portStr, err := net.SplitHostPort(strings.TrimSpace(item))
+		if err != nil {
+			continue
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port <= 0 || port > 65535 {
+			continue
+		}
+		ip := net.ParseIP(host)
+		if !isRoutableDirectIP(ip) {
+			continue
+		}
+		addr := net.JoinHostPort(ip.String(), strconv.Itoa(port))
+		if seen[addr] {
+			continue
+		}
+		seen[addr] = true
+		out = append(out, addr)
+		if len(out) >= 8 {
+			break
+		}
+	}
+	return out
 }
 
 func BuildBeacon(id *crypto.Identity, name string, quicPort int) ([]byte, error) {
@@ -64,6 +125,7 @@ func BuildBeacon(id *crypto.Identity, name string, quicPort int) ([]byte, error)
 		Fingerprint: id.FingerprintBase64(),
 		PublicKey:   id.PublicKeyBase64(),
 		QUICPort:    quicPort,
+		Addrs:       beaconDirectAddrs(quicPort),
 		Timestamp:   time.Now().Unix(),
 	}
 	b.Signature = base64.RawURLEncoding.EncodeToString(id.Sign(b.signPayload()))
@@ -314,6 +376,7 @@ func (l *LANDiscovery) readLoop(ctx context.Context) {
 			continue
 		}
 		addr := net.JoinHostPort(src.IP.String(), strconv.Itoa(b.QUICPort))
+		addrs := mergeAddrs([]string{addr}, validateBeaconAddrs(b.Addrs))
 		source := "lan"
 		if !src.IP.IsPrivate() && !src.IP.IsLoopback() && !src.IP.IsLinkLocalUnicast() {
 			source = "direct"
@@ -323,7 +386,7 @@ func (l *LANDiscovery) readLoop(ctx context.Context) {
 			Name:        b.Name,
 			Fingerprint: b.Fingerprint,
 			PublicKey:   b.PublicKey,
-			Addrs:       []string{addr},
+			Addrs:       addrs,
 			Source:      source,
 			Online:      true,
 			LastSeen:    time.Now().UTC(),

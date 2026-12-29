@@ -17,16 +17,68 @@ var (
 	ErrAmbiguousPeer = errors.New("ambiguous peer prefix")
 )
 
+type TrustTier string
+
+const (
+	TierSelf    TrustTier = "self"
+	TierTrusted TrustTier = "trusted"
+	TierAsk     TrustTier = "ask"
+)
+
+func NormalizeTrustTier(v string) (TrustTier, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case string(TierSelf):
+		return TierSelf, true
+	case string(TierTrusted):
+		return TierTrusted, true
+	case string(TierAsk):
+		return TierAsk, true
+	default:
+		return "", false
+	}
+}
+
+type TrustState string
+
+const (
+	StateMutual          TrustState = "mutual"
+	StatePendingOutbound TrustState = "pending_outbound"
+	StatePendingInbound  TrustState = "pending_inbound"
+)
+
 type Peer struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Fingerprint string    `json:"fingerprint"`
-	PublicKey   string    `json:"public_key,omitempty"`
-	LastAddrs   []string  `json:"last_addrs,omitempty"`
-	Trusted     bool      `json:"trusted"`
-	AutoAccept  bool      `json:"auto_accept"`
-	AddedAt     time.Time `json:"added_at"`
-	LastSeen    time.Time `json:"last_seen"`
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Fingerprint string     `json:"fingerprint"`
+	PublicKey   string     `json:"public_key,omitempty"`
+	LastAddrs   []string   `json:"last_addrs,omitempty"`
+	Trusted     bool       `json:"trusted"`
+	AutoAccept  bool       `json:"auto_accept"`
+	TrustTier   TrustTier  `json:"trust_tier,omitempty"`
+	TrustState  TrustState `json:"trust_state,omitempty"`
+	AddedAt     time.Time  `json:"added_at"`
+	LastSeen    time.Time  `json:"last_seen"`
+}
+
+func (p Peer) EffectiveTrustTier() TrustTier {
+	if t, ok := NormalizeTrustTier(string(p.TrustTier)); ok {
+		return t
+	}
+	if p.AutoAccept {
+		return TierTrusted
+	}
+	return TierAsk
+}
+
+func (p Peer) EffectiveTrustState() TrustState {
+	switch p.TrustState {
+	case StateMutual, StatePendingOutbound, StatePendingInbound:
+		return p.TrustState
+	}
+	if p.Trusted {
+		return StateMutual
+	}
+	return StatePendingOutbound
 }
 
 type Store struct {
@@ -58,6 +110,10 @@ func Open(path string) (*Store, error) {
 		if p.ID == "" {
 			continue
 		}
+		p.TrustTier = p.EffectiveTrustTier()
+		p.TrustState = p.EffectiveTrustState()
+		p.Trusted = p.TrustState == StateMutual
+		p.AutoAccept = p.TrustTier == TierSelf || p.TrustTier == TierTrusted
 		s.peers[p.ID] = p
 	}
 	return s, nil
@@ -133,7 +189,29 @@ func (s *Store) Upsert(p Peer) error {
 		if !existing.AddedAt.IsZero() {
 			p.AddedAt = existing.AddedAt
 		}
+		if p.TrustTier == "" && existing.TrustTier != "" {
+			p.TrustTier = existing.TrustTier
+		}
+		if p.TrustState == "" && existing.TrustState != "" {
+			p.TrustState = existing.TrustState
+		}
 	}
+	if p.TrustState == "" {
+		if p.Trusted {
+			p.TrustState = StateMutual
+		} else {
+			p.TrustState = StatePendingOutbound
+		}
+	}
+	p.Trusted = p.TrustState == StateMutual
+	if p.TrustTier == "" {
+		if p.AutoAccept {
+			p.TrustTier = TierTrusted
+		} else {
+			p.TrustTier = TierAsk
+		}
+	}
+	p.AutoAccept = p.TrustTier == TierSelf || p.TrustTier == TierTrusted
 	p.LastAddrs = dedupeStrings(p.LastAddrs)
 	s.peers[p.ID] = clonePeer(p)
 	return s.saveLocked()
@@ -181,6 +259,48 @@ func (s *Store) SetAutoAccept(idOrName string, auto bool) error {
 		return err
 	}
 	p.AutoAccept = auto
+	if auto {
+		if p.EffectiveTrustTier() != TierSelf {
+			p.TrustTier = TierTrusted
+		}
+	} else {
+		p.TrustTier = TierAsk
+	}
+	s.peers[p.ID] = p
+	return s.saveLocked()
+}
+
+func (s *Store) SetTrustTier(idOrName string, tier TrustTier) error {
+	norm, ok := NormalizeTrustTier(string(tier))
+	if !ok {
+		return fmt.Errorf("invalid trust tier %q", tier)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.findLocked(idOrName)
+	if err != nil {
+		return err
+	}
+	p.TrustTier = norm
+	p.AutoAccept = norm == TierSelf || norm == TierTrusted
+	s.peers[p.ID] = p
+	return s.saveLocked()
+}
+
+func (s *Store) SetTrustState(idOrName string, state TrustState) error {
+	switch state {
+	case StateMutual, StatePendingOutbound, StatePendingInbound:
+	default:
+		return fmt.Errorf("invalid trust state %q", state)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, err := s.findLocked(idOrName)
+	if err != nil {
+		return err
+	}
+	p.TrustState = state
+	p.Trusted = state == StateMutual
 	s.peers[p.ID] = p
 	return s.saveLocked()
 }

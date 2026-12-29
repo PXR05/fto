@@ -52,6 +52,8 @@ type PeerView struct {
 	Source      string    `json:"source"`
 	Trusted     bool      `json:"trusted"`
 	AutoAccept  bool      `json:"auto_accept"`
+	TrustTier   string    `json:"trust_tier,omitempty"`
+	TrustState  string    `json:"trust_state,omitempty"`
 	Online      bool      `json:"online"`
 	LastSeen    time.Time `json:"last_seen"`
 }
@@ -61,6 +63,23 @@ type TrustRequest struct {
 	Ticket     string `json:"ticket,omitempty"`
 	Name       string `json:"name,omitempty"`
 	AutoAccept bool   `json:"auto_accept,omitempty"`
+	TrustTier  string `json:"trust_tier,omitempty"`
+}
+
+type SetTrustTierRequest struct {
+	IDOrName string `json:"id_or_name"`
+	Tier     string `json:"tier"`
+}
+
+type RespondTrustRequest struct {
+	PeerID string `json:"peer_id"`
+	Accept bool   `json:"accept"`
+}
+
+type SendTextRequest struct {
+	To    string `json:"to"`
+	Text  string `json:"text"`
+	IsURL bool   `json:"is_url,omitempty"`
 }
 
 type SendRequest struct {
@@ -79,14 +98,17 @@ type SendResponse struct {
 }
 
 type InboxItem struct {
-	ID         string    `json:"id"`
-	PeerID     string    `json:"peer_id"`
-	PeerName   string    `json:"peer_name"`
-	Name       string    `json:"name"`
-	TotalSize  int64     `json:"total_size"`
-	IsArchive  bool      `json:"is_archive"`
-	EntryCount int       `json:"entry_count,omitempty"`
-	ReceivedAt time.Time `json:"received_at"`
+	ID          string    `json:"id"`
+	PeerID      string    `json:"peer_id"`
+	PeerName    string    `json:"peer_name"`
+	Name        string    `json:"name"`
+	TotalSize   int64     `json:"total_size"`
+	IsArchive   bool      `json:"is_archive"`
+	EntryCount  int       `json:"entry_count,omitempty"`
+	PayloadType string    `json:"payload_type,omitempty"`
+	MIMEType    string    `json:"mime_type,omitempty"`
+	InlineText  string    `json:"inline_text,omitempty"`
+	ReceivedAt  time.Time `json:"received_at"`
 }
 
 func ipcInfoPath(configDir string) string {
@@ -209,7 +231,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 	}
 
 	hc := &http.Client{Transport: tr, Timeout: 30 * time.Second}
-	if method == http.MethodPost && path == "/send" {
+	if method == http.MethodPost && (path == "/send" || path == "/send-text") {
 		hc.Timeout = 0
 	}
 
@@ -305,6 +327,32 @@ func (c *Client) Stop(ctx context.Context) error {
 
 func (c *Client) CancelTransfer(ctx context.Context, transferID string) error {
 	return c.doJSON(ctx, http.MethodPost, "/transfers/"+transferID+"/cancel", nil, nil)
+}
+
+func (c *Client) SetTrustTier(ctx context.Context, idOrName, tier string) error {
+	return c.doJSON(ctx, http.MethodPost, "/peers/trust-tier", SetTrustTierRequest{
+		IDOrName: idOrName,
+		Tier:     tier,
+	}, nil)
+}
+
+func (c *Client) RespondTrust(ctx context.Context, peerID string, accept bool) error {
+	return c.doJSON(ctx, http.MethodPost, "/peers/trust-respond", RespondTrustRequest{
+		PeerID: peerID,
+		Accept: accept,
+	}, nil)
+}
+
+func (c *Client) SendText(ctx context.Context, req SendTextRequest) (*SendResponse, error) {
+	var resp SendResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/send-text", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *Client) Prewarm(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodPost, "/prewarm", nil, nil)
 }
 
 func (c *Client) SubscribeEvents(ctx context.Context) (<-chan Event, error) {

@@ -1,15 +1,17 @@
 package mobile
+
 import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fto/internal/peers"
+	"fto/internal/signaling"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"fto/internal/peers"
-	"fto/internal/signaling"
 )
+
 func TestCompactQRPairRoundTrip(t *testing.T) {
 	ticket, err := peers.EncodePairTicket(peers.PairTicket{
 		Version:     peers.PairVersion,

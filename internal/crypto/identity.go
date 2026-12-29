@@ -15,12 +15,14 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
 const (
-	ALPNProtocol    = "fto/1"
-	FingerprintSize = 16
+	ALPNProtocol     = "fto/1"
+	ALPNTrustControl = "fto-trust/1"
+	FingerprintSize  = 16
 )
 
 var (
@@ -29,10 +31,31 @@ var (
 )
 
 type Identity struct {
-	Certificate tls.Certificate
-	Fingerprint [FingerprintSize]byte
-	PublicKey   ed25519.PublicKey
-	PrivateKey  ed25519.PrivateKey
+	Certificate  tls.Certificate
+	Fingerprint  [FingerprintSize]byte
+	PublicKey    ed25519.PublicKey
+	PrivateKey   ed25519.PrivateKey
+	cacheOnce    sync.Once
+	sessionCache tls.ClientSessionCache
+	ticketOnce   sync.Once
+	ticketKey    [32]byte
+}
+
+func (id *Identity) clientSessionCache() tls.ClientSessionCache {
+	id.cacheOnce.Do(func() {
+		id.sessionCache = tls.NewLRUClientSessionCache(64)
+	})
+	return id.sessionCache
+}
+
+func (id *Identity) serverTicketKey() [32]byte {
+	id.ticketOnce.Do(func() {
+		h := sha256.New()
+		h.Write([]byte("fto-ticket-v1|"))
+		h.Write(id.PrivateKey)
+		copy(id.ticketKey[:], h.Sum(nil))
+	})
+	return id.ticketKey
 }
 
 type persistedIdentity struct {
@@ -234,12 +257,24 @@ func (id *Identity) ServerTLSConfig(expectedPeerFP []byte) *tls.Config {
 }
 
 func (id *Identity) ServerTLSConfigAnyClient() *tls.Config {
-	return &tls.Config{
+	cfg := &tls.Config{
 		Certificates: []tls.Certificate{id.Certificate},
 		MinVersion:   tls.VersionTLS13,
-		NextProtos:   []string{ALPNProtocol},
+		NextProtos:   []string{ALPNProtocol, ALPNTrustControl},
 		ClientAuth:   tls.RequireAnyClientCert,
 	}
+	cfg.SetSessionTicketKeys([][32]byte{id.serverTicketKey()})
+	return cfg
+}
+
+func (id *Identity) ClientTrustTLSConfig(expectedPeerFP []byte) (*tls.Config, error) {
+	cfg, err := id.ClientTLSConfig(expectedPeerFP)
+	if err != nil {
+		return nil, err
+	}
+	cfg.NextProtos = []string{ALPNTrustControl}
+	cfg.ClientSessionCache = nil
+	return cfg, nil
 }
 
 func (id *Identity) ClientTLSConfig(expectedPeerFP []byte) (*tls.Config, error) {
@@ -252,6 +287,8 @@ func (id *Identity) ClientTLSConfig(expectedPeerFP []byte) (*tls.Config, error) 
 		Certificates:          []tls.Certificate{id.Certificate},
 		MinVersion:            tls.VersionTLS13,
 		NextProtos:            []string{ALPNProtocol},
+		ServerName:            base64.RawURLEncoding.EncodeToString(pinned) + ".fto.local",
+		ClientSessionCache:    id.clientSessionCache(),
 		InsecureSkipVerify:    true,
 		VerifyPeerCertificate: verifyFingerprintFunc(pinned),
 	}, nil

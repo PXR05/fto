@@ -16,6 +16,14 @@ go.work.sum
 worker/node_modules/
 worker/.cloudflare/
 desktop/build/
+
 *.jks
 *.keystore
 keystore.properties
+
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info

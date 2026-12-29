@@ -5,8 +5,10 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -23,8 +25,14 @@ func runSend(args []string) int {
 	common := registerCommonFlags(fs, &cfg)
 	fs.BoolVar(&cfg.Compress, "compress", false, "Gzip-compress directory/multi-file archive streams")
 	toPeer := fs.String("to", "", "Send directly to a saved/discovered peer via fto daemon")
+	textVal := fs.String("text", "", "Send inline text to a peer")
+	urlVal := fs.String("url", "", "Send a URL to a peer")
+	stdinName := fs.String("name", "stdin.txt", "Filename to use when piping stdin via '-'")
 	if err := fs.Parse(reorderFlags(args, map[string]bool{
 		"to":         true,
+		"text":       true,
+		"url":        true,
+		"name":       true,
 		"stun":       true,
 		"turn":       true,
 		"signal":     true,
@@ -34,11 +42,19 @@ func runSend(args []string) int {
 	}
 	common.apply(&cfg)
 	paths := fs.Args()
-	if len(paths) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: fto send [flags] <path...>")
-		return 2
+
+	targetPeer := strings.TrimSpace(*toPeer)
+	if targetPeer == "" && (*textVal != "" || *urlVal != "") && len(paths) == 1 {
+		targetPeer = paths[0]
+		paths = nil
+	} else if targetPeer == "" && len(paths) >= 2 && paths[0] != "-" {
+		if _, err := os.Stat(paths[0]); err != nil {
+			targetPeer = paths[0]
+			paths = paths[1:]
+		}
 	}
-	if strings.TrimSpace(*toPeer) != "" {
+
+	if targetPeer != "" {
 		dir, err := config.ConfigDir()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "config dir error: %v\n", err)
@@ -46,8 +62,67 @@ func runSend(args []string) int {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
+
+		if *textVal != "" || *urlVal != "" {
+			isURL := *urlVal != ""
+			body := *textVal
+			if isURL {
+				body = *urlVal
+			}
+			resp, err := daemon.NewClient(dir).SendText(ctx, daemon.SendTextRequest{
+				To:    targetPeer,
+				Text:  body,
+				IsURL: isURL,
+			})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "send failed: %v\n", err)
+				return 1
+			}
+			fmt.Printf("Sent %s to %s via %s (SHA-256: %s, elapsed %s)\n",
+				ui.FormatBytes(resp.BytesSent),
+				resp.PeerName,
+				resp.PathType,
+				resp.SHA256,
+				formatDurationShort(time.Duration(resp.DurationMs)*time.Millisecond),
+			)
+			return 0
+		}
+
+		if len(paths) == 0 {
+			fmt.Fprintln(os.Stderr, "usage: fto send [flags] [peer] <path... | ->")
+			return 2
+		}
+
+		var cleanupTemp string
+		if len(paths) == 1 && paths[0] == "-" {
+			tmpDir, err := os.MkdirTemp("", "fto-stdin-*")
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "stdin temp dir error: %v\n", err)
+				return 1
+			}
+			cleanupTemp = tmpDir
+			defer os.RemoveAll(cleanupTemp)
+			name := filepath.Base(strings.TrimSpace(*stdinName))
+			if name == "" || name == "." || name == string(filepath.Separator) {
+				name = "stdin.txt"
+			}
+			tmpFile := filepath.Join(tmpDir, name)
+			f, err := os.Create(tmpFile)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "stdin temp file error: %v\n", err)
+				return 1
+			}
+			if _, err := io.Copy(f, os.Stdin); err != nil {
+				_ = f.Close()
+				fmt.Fprintf(os.Stderr, "read stdin error: %v\n", err)
+				return 1
+			}
+			_ = f.Close()
+			paths = []string{tmpFile}
+		}
+
 		resp, err := daemon.NewClient(dir).Send(ctx, daemon.SendRequest{
-			To:       *toPeer,
+			To:       targetPeer,
 			Paths:    paths,
 			Compress: cfg.Compress,
 		})
@@ -63,6 +138,11 @@ func runSend(args []string) int {
 			formatDurationShort(time.Duration(resp.DurationMs)*time.Millisecond),
 		)
 		return 0
+	}
+
+	if len(paths) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: fto send [flags] [peer] <path... | ->")
+		return 2
 	}
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "config error: %v\n", err)

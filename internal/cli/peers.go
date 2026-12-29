@@ -137,10 +137,23 @@ func runPeers(args []string) int {
 			state = "online "
 		}
 		trust := "nearby "
-		if p.Trusted {
-			trust = "trusted"
-			if p.AutoAccept {
-				trust = "auto   "
+		if p.TrustState == string(peers.StatePendingInbound) || p.TrustState == string(peers.StatePendingOutbound) {
+			trust = "pending"
+		} else if p.Trusted {
+			switch peers.TrustTier(p.TrustTier) {
+			case peers.TierSelf:
+				trust = "self   "
+			case peers.TierTrusted:
+				trust = "trusted"
+			default:
+				if p.AutoAccept {
+					trust = "trusted"
+				} else {
+					trust = "ask    "
+				}
+			}
+			if p.TrustState == string(peers.StatePendingOutbound) {
+				trust = "sent   "
 			}
 		}
 		short := p.ID
@@ -196,7 +209,7 @@ func runPair(args []string) int {
 
 func runPeer(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: fto peer <add|trust|rm|set> ...")
+		fmt.Fprintln(os.Stderr, "usage: fto peer <add|trust|tier|accept|decline|rm|set> ...")
 		return 2
 	}
 	dir, err := config.ConfigDir()
@@ -306,6 +319,52 @@ func runPeer(args []string) int {
 			}
 		}
 		fmt.Printf("Removed peer %s\n", args[1])
+		return 0
+
+	case "tier":
+		if len(args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: fto peer tier <id|name> <self|trusted|ask>")
+			return 2
+		}
+		tier, ok := peers.NormalizeTrustTier(args[2])
+		if !ok {
+			fmt.Fprintf(os.Stderr, "invalid tier %q (expected self, trusted, or ask)\n", args[2])
+			return 2
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := daemon.NewClient(dir).SetTrustTier(ctx, args[1], string(tier))
+		cancel()
+		if err != nil {
+			store, oerr := peers.Open(storePath)
+			if oerr != nil {
+				fmt.Fprintf(os.Stderr, "open peers store: %v\n", oerr)
+				return 1
+			}
+			if serr := store.SetTrustTier(args[1], tier); serr != nil {
+				fmt.Fprintf(os.Stderr, "set tier: %v\n", serr)
+				return 1
+			}
+		}
+		fmt.Printf("Updated %s (tier=%s)\n", args[1], tier)
+		return 0
+
+	case "accept", "decline":
+		if len(args) < 2 {
+			fmt.Fprintf(os.Stderr, "usage: fto peer %s <id|name>\n", args[0])
+			return 2
+		}
+		accept := args[0] == "accept"
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := daemon.NewClient(dir).RespondTrust(ctx, args[1], accept); err != nil {
+			fmt.Fprintf(os.Stderr, "%s peer failed: %v\n", args[0], err)
+			return 1
+		}
+		if accept {
+			fmt.Printf("Accepted trust request from %s\n", args[1])
+		} else {
+			fmt.Printf("Declined trust request from %s\n", args[1])
+		}
 		return 0
 
 	case "set":

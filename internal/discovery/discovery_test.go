@@ -150,3 +150,84 @@ func TestSignalProviderOnDemandOnly(t *testing.T) {
 		t.Fatalf("expected cached peer in Peers(), got %+v", sp.Peers())
 	}
 }
+
+func TestBeaconAdvertisesAndMergesValidatedDirectAddrs(t *testing.T) {
+	idA, _ := crypto.NewIdentity()
+	idB, _ := crypto.NewIdentity()
+
+	origProvider := func() []signaling.DirectIP {
+		return []signaling.DirectIP{
+			{IP: net.ParseIP("10.0.0.6"), Kind: signaling.DirectIPLAN, Interface: "wlan0"},
+			{IP: net.ParseIP("100.93.143.22"), Kind: signaling.DirectIPOverlayV4, Interface: "tun1"},
+			{IP: net.ParseIP("127.0.0.1"), Kind: signaling.DirectIPLAN, Interface: "lo"},
+		}
+	}
+	signaling.SetDirectIPsProvider(origProvider)
+	defer signaling.SetDirectIPsProvider(nil)
+
+	pkt, err := BuildBeacon(idB, "node-b", 45972)
+	if err != nil {
+		t.Fatalf("BuildBeacon: %v", err)
+	}
+	b, err := ParseAndVerifyBeacon(pkt, time.Now())
+	if err != nil {
+		t.Fatalf("ParseAndVerifyBeacon: %v", err)
+	}
+	if len(b.Addrs) != 2 || b.Addrs[0] != "10.0.0.6:45972" || b.Addrs[1] != "100.93.143.22:45972" {
+		t.Fatalf("unexpected beacon addrs: %v", b.Addrs)
+	}
+
+	got := validateBeaconAddrs([]string{
+		"100.93.143.22:45972",
+		"127.0.0.1:45972",
+		"0.0.0.0:45972",
+		"not-an-addr",
+		"10.0.0.6:99999",
+		"169.254.1.2:45972",
+		"10.0.0.6:45972",
+	})
+	if len(got) != 2 || got[0] != "100.93.143.22:45972" || got[1] != "10.0.0.6:45972" {
+		t.Fatalf("unexpected validated beacon addrs: %v", got)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	nodeA := NewLANDiscovery(LANDiscoveryOptions{
+		Port:              0,
+		Identity:          idA,
+		DeviceName:        "node-a",
+		QUICPort:          50001,
+		Discoverable:      false,
+		BroadcastInterval: 150 * time.Millisecond,
+		BindAddr:          "127.0.0.1:0",
+	})
+	if err := nodeA.Start(ctx); err != nil {
+		t.Fatalf("nodeA start: %v", err)
+	}
+	defer nodeA.Close()
+
+	sender, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("sender: %v", err)
+	}
+	defer sender.Close()
+
+	if _, err := sender.WriteToUDP(pkt, nodeA.LocalAddr()); err != nil {
+		t.Fatalf("WriteToUDP: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		peers := nodeA.Peers()
+		if len(peers) == 1 && peers[0].Name == "node-b" {
+			addrs := peers[0].Addrs
+			if len(addrs) != 3 || addrs[0] != "127.0.0.1:45972" || addrs[1] != "10.0.0.6:45972" || addrs[2] != "100.93.143.22:45972" {
+				t.Fatalf("unexpected merged peer addrs: %v", addrs)
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("nodeA did not discover nodeB, got peers: %+v", nodeA.Peers())
+}

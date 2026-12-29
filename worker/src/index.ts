@@ -38,6 +38,21 @@ interface ConnectRequest {
   offer: Offer;
 }
 
+interface TrustEvent {
+  action: "trust_request" | "trust_accept" | "trust_decline" | "trust_revoke";
+  from_peer_id: string;
+  from_name?: string;
+  from_public_key?: string;
+  from_addrs?: string[];
+  to_peer_id: string;
+  timestamp: number;
+  signature: string;
+}
+
+interface TrustEventRow extends Record<string, SqlStorageValue> {
+  event_json: string;
+}
+
 interface PeerWSAttachment {
   kind: "peer";
   peer_id: string;
@@ -79,6 +94,7 @@ const MAX_BODY_BYTES = 64 * 1024;
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const PRESENCE_TTL_MS = 45 * 1000;
 const CONNECT_TTL_MS = 60 * 1000;
+const TRUST_EVENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_CLOCK_SKEW_SEC = 60;
 const MAX_PRESENCE_IDS = 100;
 const TICKET_VERSION = 2;
@@ -233,6 +249,11 @@ export class SignalHub extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS inbox (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           req_json TEXT NOT NULL,
+          expires_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS trust_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          event_json TEXT NOT NULL,
           expires_at INTEGER NOT NULL
         );
       `);
@@ -490,6 +511,42 @@ export class SignalHub extends DurableObject<Env> {
     return JSON.parse(rows[0].entry_json) as PresenceEntry;
   }
 
+  async enqueueTrustEvent(ev: TrustEvent): Promise<void> {
+    const payload = JSON.stringify({ kind: "trust_event", trust_event: ev });
+    let delivered = false;
+    for (const ws of this.ctx.getWebSockets("peer")) {
+      try {
+        ws.send(payload);
+        delivered = true;
+      } catch {}
+    }
+    if (delivered) {
+      return;
+    }
+    const expiresAt = Date.now() + TRUST_EVENT_TTL_MS;
+    this.ctx.storage.sql.exec(
+      "INSERT INTO trust_events (event_json, expires_at) VALUES (?, ?)",
+      JSON.stringify(ev),
+      expiresAt,
+    );
+  }
+
+  async drainTrustEvents(): Promise<TrustEvent[]> {
+    const now = Date.now();
+    this.ctx.storage.sql.exec("DELETE FROM trust_events WHERE expires_at <= ?", now);
+    const rows = this.ctx.storage.sql
+      .exec<TrustEventRow>("SELECT event_json FROM trust_events ORDER BY id ASC")
+      .toArray();
+    this.ctx.storage.sql.exec("DELETE FROM trust_events");
+    const out: TrustEvent[] = [];
+    for (const r of rows) {
+      try {
+        out.push(JSON.parse(r.event_json) as TrustEvent);
+      } catch {}
+    }
+    return out;
+  }
+
   async enqueueConnect(req: ConnectRequest): Promise<void> {
     const payload = JSON.stringify(req);
     let delivered = false;
@@ -663,6 +720,48 @@ export default {
       }
       const stub = env.SIGNAL_HUB.getByName(`peer:${peerID}`);
       return stub.fetch(request);
+    }
+
+    if (pathname === "/v1/trust/send") {
+      if (request.method !== "POST") {
+        return textResponse("method not allowed\n", 405);
+      }
+      const parsed = await readJSONLimited<TrustEvent>(request);
+      if (parsed.error) return textResponse(`${parsed.error}\n`, parsed.status);
+      const ev = parsed.data;
+      const validActions = new Set(["trust_request", "trust_accept", "trust_decline", "trust_revoke"]);
+      if (!ev || !validActions.has(ev.action) || !ev.from_peer_id || !ev.to_peer_id || !ev.from_public_key || !ev.signature) {
+        return textResponse("invalid trust event\n", 400);
+      }
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (Math.abs(nowSec - Number(ev.timestamp)) > MAX_CLOCK_SKEW_SEC * 5) {
+        return textResponse("stale timestamp\n", 400);
+      }
+      const msg = `fto-trust-v1|${ev.action}|${ev.from_peer_id}|${ev.to_peer_id}|${ev.from_name || ""}|${ev.timestamp}`;
+      const ok = await verifyEd25519(ev.from_public_key, msg, ev.signature);
+      if (!ok) {
+        return textResponse("invalid signature\n", 401);
+      }
+      const stub = env.SIGNAL_HUB.getByName(`peer:${ev.to_peer_id}`);
+      await stub.enqueueTrustEvent(ev);
+      return new Response(null, { status: 201 });
+    }
+
+    if (pathname.startsWith("/v1/trust/inbox/")) {
+      if (request.method !== "GET") {
+        return textResponse("method not allowed\n", 405);
+      }
+      const peerID = decodeURIComponent(pathname.slice("/v1/trust/inbox/".length));
+      if (!peerID || peerID.includes("/")) {
+        return textResponse("invalid peer id\n", 400);
+      }
+      const auth = await verifyPeerAuthHeaders(request, peerID);
+      if (!auth.ok) {
+        return textResponse(`${auth.error}\n`, auth.status);
+      }
+      const stub = env.SIGNAL_HUB.getByName(`peer:${peerID}`);
+      const events = await stub.drainTrustEvents();
+      return jsonResponse({ events }, 200);
     }
 
     if (pathname.startsWith("/v1/inbox/")) {

@@ -1,8 +1,11 @@
 package dev.pxr0.fto.data
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
 import dev.pxr0.fto.service.FtoTransferService
+import dev.pxr0.fto.util.isSafeWebUrl
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,6 +56,8 @@ class FtoRepository private constructor(private val context: Context) {
     val pairTicket: StateFlow<String> = _pairTicket.asStateFlow()
     private val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice.asStateFlow()
+    private val _pendingSharedText = MutableStateFlow<String?>(null)
+    val pendingSharedText: StateFlow<String?> = _pendingSharedText.asStateFlow()
     private val _requestedTab = MutableStateFlow<Int?>(null)
     val requestedTab: StateFlow<Int?> = _requestedTab.asStateFlow()
     @Volatile
@@ -123,7 +128,9 @@ class FtoRepository private constructor(private val context: Context) {
     }
     private fun refreshSnapshot(eng: Engine) {
         _status.value = FtoJson.parseStatus(eng.statusJSON())
-        _peers.value = FtoJson.parsePeers(eng.peersJSON())
+        val parsedPeers = FtoJson.parsePeers(eng.peersJSON())
+        _peers.value = parsedPeers
+        DirectShareManager.syncShortcuts(context, parsedPeers)
         _inbox.value = FtoJson.parseInbox(eng.inboxJSON())
         runCatching { eng.loadConfigJSON() }.onSuccess {
             _settings.value = FtoJson.parseSettings(it)
@@ -168,6 +175,16 @@ class FtoRepository private constructor(private val context: Context) {
                     if (tp.isActive) {
                         FtoTransferService.ensureRunning(context)
                     }
+                    if (stateChanged && tp.state == "completed" && tp.direction == "receive") {
+                        if (tp.payloadType == "text" && tp.peerTrustTier == "self" && tp.textContent.isNotBlank()) {
+                            runCatching {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("FTO", tp.textContent))
+                            }
+                            _notice.value = "Copied text from ${tp.peerName}"
+                        }
+                        FtoTransferService.showCompletedNotification(context, tp)
+                    }
                 }
                 "inbox_updated" -> {
                     val items = FtoJson.parseInbox(data.optJSONArray("items")?.toString().orEmpty())
@@ -179,7 +196,16 @@ class FtoRepository private constructor(private val context: Context) {
                 "peers_updated" -> {
                     val list = FtoJson.parsePeers(data.optJSONArray("peers")?.toString().orEmpty())
                     _peers.value = list
+                    DirectShareManager.syncShortcuts(context, list)
                     engine?.let { _status.value = FtoJson.parseStatus(it.statusJSON()) }
+                }
+                "trust_request" -> {
+                    val peerId = data.optString("peer_id")
+                    val name = data.optString("name").ifBlank { shortHash(peerId) }
+                    if (peerId.isNotBlank()) {
+                        _notice.value = "Trust request from $name"
+                        FtoTransferService.showTrustRequestNotification(context, peerId, name)
+                    }
                 }
                 "daemon_status" -> {
                     _status.value = FtoJson.parseStatus(data.toString())
@@ -189,6 +215,8 @@ class FtoRepository private constructor(private val context: Context) {
                     if (msg.isNotEmpty()) _notice.value = msg
                 }
             }
+        }.onFailure {
+            android.util.Log.e("FtoRepository", "handleEvent failed", it)
         }
     }
     fun addDocumentUris(uris: List<Uri>, switchToSend: Boolean = false) {
@@ -401,6 +429,95 @@ class FtoRepository private constructor(private val context: Context) {
                 .onFailure { _notice.value = it.message ?: "Update failed" }
         }
     }
+    fun setTrustTier(idOrName: String, tier: String) {
+        scope.launch {
+            val eng = engine ?: return@launch
+            runCatching { eng.setTrustTier(idOrName, tier) }
+                .onFailure { _notice.value = it.message ?: "Failed to update trust tier" }
+            refreshSnapshot(eng)
+        }
+    }
+
+    fun respondTrustRequest(peerId: String, accept: Boolean) {
+        scope.launch {
+            val eng = engine ?: return@launch
+            runCatching { eng.respondTrustRequest(peerId, accept) }
+                .onSuccess { _notice.value = if (accept) "Accepted trust request" else "Declined trust request" }
+                .onFailure { _notice.value = it.message ?: "Failed to respond to trust request" }
+            refreshSnapshot(eng)
+        }
+    }
+
+    fun setPendingSharedText(text: String, switchToSend: Boolean = false) {
+        _pendingSharedText.value = text
+        if (switchToSend) {
+            _requestedTab.value = 0
+        }
+    }
+
+    fun clearPendingSharedText() {
+        _pendingSharedText.value = null
+    }
+
+    fun sendTextToPeer(peerIdOrName: String, text: String, isUrl: Boolean = isSafeWebUrl(text)) {
+        scope.launch {
+            val eng = engine ?: return@launch
+            FtoTransferService.ensureRunning(context)
+            runCatching { eng.sendText(peerIdOrName, text, isUrl) }
+                .onSuccess {
+                    _pendingSharedText.value = null
+                    _notice.value = if (isUrl) "Link sent" else "Text sent"
+                }
+                .onFailure { _notice.value = it.message ?: "Failed to send text" }
+        }
+    }
+
+    fun directSendFromShare(peerId: String, uris: List<Uri>, sharedText: String) {
+        scope.launch {
+            val eng = engine ?: run {
+                startEngineInternal()
+                engine
+            } ?: return@launch
+            FtoTransferService.ensureRunning(context)
+            if (uris.isNotEmpty()) {
+                runCatching {
+                    val files = safBridge.resolveDocumentUris(uris)
+                    val batch = safBridge.buildTransferBatch(files)
+                    eng.sendBatch(peerId, batch, false)
+                }.onFailure {
+                    _notice.value = it.message ?: "Share transfer failed"
+                }
+            } else if (sharedText.isNotBlank()) {
+                runCatching {
+                    eng.sendText(peerId, sharedText, isSafeWebUrl(sharedText))
+                }.onFailure {
+                    _notice.value = it.message ?: "Share text failed"
+                }
+            }
+        }
+    }
+
+    fun reconnectSignal() {
+        val eng = engine ?: return
+        scope.launch {
+            _notice.value = "Reconnecting to signal..."
+            runCatching {
+                eng.saveConfigJSON(FtoJson.encodeSettings(_settings.value))
+                eng.prewarm()
+                _status.value = FtoJson.parseStatus(eng.statusJSON())
+            }.onFailure { err ->
+                _notice.value = err.message ?: "Signal reconnect failed"
+            }
+        }
+    }
+
+    fun prewarm() {
+        scope.launch {
+            val eng = engine ?: return@launch
+            runCatching { eng.prewarm() }
+        }
+    }
+
     fun saveSettings(updated: DaemonSettings) {
         val eng = engine ?: return
         scope.launch {

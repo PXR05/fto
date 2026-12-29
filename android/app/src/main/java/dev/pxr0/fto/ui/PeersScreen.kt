@@ -86,6 +86,8 @@ fun PeersScreen(
     onTrustPeer: (String, String) -> Unit,
     onRemovePeer: (String) -> Unit,
     onSetAutoAccept: (String, Boolean) -> Unit,
+    onSetTrustTier: (String, String) -> Unit = { _, _ -> },
+    onRespondTrust: (String, Boolean) -> Unit = { _, _ -> },
     onScanPeerQr: () -> Unit
 ) {
     var showPairSheet by remember { mutableStateOf(false) }
@@ -190,19 +192,22 @@ fun PeersScreen(
 
                         items(peers, key = { it.id.ifBlank { it.fingerprint } }) { peer ->
                             val peerKey = peer.id.ifBlank { peer.fingerprint }
-                            val expanded = peer.trusted && expandedPeerKey == peerKey
+                            val canExpand = peer.trusted || peer.trustState == "pending_outbound"
+                            val expanded = canExpand && expandedPeerKey == peerKey
                             CompactPeerRow(
                                 peer = peer,
                                 showAutoAccept = acceptPolicy != "trusted",
                                 expanded = expanded,
                                 onToggleExpand = {
-                                    if (peer.trusted) {
+                                    if (canExpand) {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         expandedPeerKey = if (expanded) null else peerKey
                                     }
                                 },
                                 onTrust = { onTrustPeer(peer.id.ifBlank { peer.name }, peer.name) },
                                 onSetAutoAccept = { onSetAutoAccept(peer.id.ifBlank { peer.name }, it) },
+                                onSetTrustTier = { onSetTrustTier(peer.id.ifBlank { peer.name }, it) },
+                                onRespondTrust = { onRespondTrust(peer.id.ifBlank { peer.name }, it) },
                                 onRemove = {
                                     if (expandedPeerKey == peerKey) expandedPeerKey = null
                                     onRemovePeer(peer.id.ifBlank { peer.name })
@@ -246,13 +251,16 @@ private fun CompactPeerRow(
     onToggleExpand: () -> Unit,
     onTrust: () -> Unit,
     onSetAutoAccept: (Boolean) -> Unit,
+    onSetTrustTier: (String) -> Unit,
+    onRespondTrust: (Boolean) -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val canExpand = peer.trusted || peer.trustState == "pending_outbound"
     val scale by animateFloatAsState(
-        targetValue = if (pressed && peer.trusted) 0.985f else 1f,
+        targetValue = if (pressed && canExpand) 0.985f else 1f,
         animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
         label = "peerRowScale"
     )
@@ -284,7 +292,7 @@ private fun CompactPeerRow(
                     scaleY = scale
                 }
                 .then(
-                    if (peer.trusted) {
+                    if (canExpand) {
                         Modifier.clickable(
                             interactionSource = interaction,
                             indication = null,
@@ -320,12 +328,19 @@ private fun CompactPeerRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    val badgeText = when {
+                        peer.trustState == "pending_inbound" -> "REQUEST"
+                        peer.trustState == "pending_outbound" -> "PENDING"
+                        peer.trusted && peer.trustTier == "self" -> "SELF"
+                        peer.trusted && (peer.trustTier == "trusted" || peer.autoAccept) -> "TRUSTED"
+                        else -> ""
+                    }
                     AnimatedVisibility(
-                        visible = peer.trusted && showAutoAccept && peer.autoAccept,
+                        visible = badgeText.isNotEmpty(),
                         enter = fadeIn(tween(110)) + scaleIn(tween(110), initialScale = 0.85f),
                         exit = fadeOut(tween(90))
                     ) {
-                        FtoPillBadge(text = "AUTO", active = true)
+                        FtoPillBadge(text = badgeText, active = peer.trusted)
                     }
                 }
                 Text(
@@ -339,7 +354,20 @@ private fun CompactPeerRow(
                 )
             }
 
-            if (peer.trusted) {
+            if (peer.trustState == "pending_inbound") {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FtoPrimaryButton(
+                        text = "Accept",
+                        onClick = { onRespondTrust(true) },
+                        height = 34.dp
+                    )
+                    FtoSecondaryButton(
+                        text = "Decline",
+                        onClick = { onRespondTrust(false) },
+                        height = 34.dp
+                    )
+                }
+            } else if (peer.trusted || peer.trustState == "pending_outbound") {
                 Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
@@ -383,20 +411,26 @@ private fun CompactPeerRow(
                 horizontalArrangement = if (showAutoAccept) Arrangement.SpaceBetween else Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (showAutoAccept) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Auto-accept",
-                            fontFamily = FontSatoshi,
-                            fontSize = 14.sp,
-                            color = FtoColors.Muted
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        FtoSwitch(
-                            checked = peer.autoAccept,
-                            onCheckedChange = onSetAutoAccept,
-                            uncheckedTrack = FtoColors.Surface2
-                        )
+                val activeTier = peer.trustTier.ifBlank { if (peer.autoAccept) "trusted" else "ask" }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf("self" to "Self", "trusted" to "Trusted", "ask" to "Ask").forEach { (id, label) ->
+                        val selected = activeTier == id
+                        if (selected) {
+                            FtoPrimaryButton(
+                                text = label,
+                                onClick = {},
+                                height = 32.dp
+                            )
+                        } else {
+                            FtoSecondaryButton(
+                                text = label,
+                                onClick = { onSetTrustTier(id) },
+                                height = 32.dp
+                            )
+                        }
                     }
                 }
                 FtoDangerButton(

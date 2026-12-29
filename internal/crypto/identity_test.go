@@ -9,6 +9,29 @@ import (
 	"testing"
 )
 
+func tcpPair(t *testing.T) (net.Conn, net.Conn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	ch := make(chan net.Conn, 1)
+	go func() {
+		c, _ := ln.Accept()
+		ch <- c
+	}()
+	c2, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	c1 := <-ch
+	if c1 == nil {
+		t.Fatalf("accept failed")
+	}
+	return c1, c2
+}
+
 func TestIdentityMutualTLSHandshake(t *testing.T) {
 	serverID, err := NewIdentity()
 	if err != nil {
@@ -19,7 +42,7 @@ func TestIdentityMutualTLSHandshake(t *testing.T) {
 		t.Fatalf("NewIdentity client: %v", err)
 	}
 
-	c1, c2 := net.Pipe()
+	c1, c2 := tcpPair(t)
 	defer c1.Close()
 	defer c2.Close()
 
@@ -49,15 +72,20 @@ func TestIdentityMutualTLSHandshake(t *testing.T) {
 	if err := cliTLS.Handshake(); err != nil {
 		t.Fatalf("client handshake: %v", err)
 	}
-	if _, err := cliTLS.Write([]byte("ping")); err != nil {
-		t.Fatalf("client write: %v", err)
-	}
+	writeErrCh := make(chan error, 1)
+	go func() {
+		_, werr := cliTLS.Write([]byte("ping"))
+		writeErrCh <- werr
+	}()
 	resp := make([]byte, 4)
 	if _, err := io.ReadFull(cliTLS, resp); err != nil {
 		t.Fatalf("client read: %v", err)
 	}
 	if string(resp) != "ping" {
 		t.Fatalf("got %q, want ping", resp)
+	}
+	if err := <-writeErrCh; err != nil {
+		t.Fatalf("client write: %v", err)
 	}
 	if err := <-errCh; err != nil {
 		t.Fatalf("server err: %v", err)
@@ -78,7 +106,7 @@ func TestIdentityRejectsMismatchedFingerprint(t *testing.T) {
 		t.Fatalf("NewIdentity wrong: %v", err)
 	}
 
-	c1, c2 := net.Pipe()
+	c1, c2 := tcpPair(t)
 	defer c1.Close()
 	defer c2.Close()
 
@@ -144,7 +172,7 @@ func TestLoadOrCreateIdentityPersistenceAndSigning(t *testing.T) {
 		t.Fatal("expected tampered message to fail verification")
 	}
 
-	c1, c2 := net.Pipe()
+	c1, c2 := tcpPair(t)
 	defer c1.Close()
 	defer c2.Close()
 

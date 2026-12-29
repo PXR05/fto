@@ -3,6 +3,7 @@ package main
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"fto/internal/config"
 )
@@ -85,5 +86,30 @@ func TestDesktopChannelIsolation(t *testing.T) {
 	}
 	if devUIDir == relUIDir {
 		t.Fatalf("dev and release uiDataDir must differ: %q", devUIDir)
+	}
+}
+
+func TestSingleInstanceCoalescing300ms(t *testing.T) {
+	cfgDir := t.TempDir()
+	gotCh := make(chan []string, 2)
+	stop := startSingleInstanceServer(cfgDir, func(paths []string) {
+		gotCh <- paths
+	})
+	defer stop()
+
+	for _, p := range []string{"/tmp/a.txt", "/tmp/b.txt", "/tmp/c.txt"} {
+		if !tryForwardToRunningInstance(cfgDir, []string{p}) {
+			t.Fatalf("failed to forward %s", p)
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+
+	select {
+	case batch := <-gotCh:
+		if len(batch) != 3 {
+			t.Fatalf("expected 3 coalesced paths, got %d: %v", len(batch), batch)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for coalesced batch")
 	}
 }

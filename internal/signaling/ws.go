@@ -105,6 +105,10 @@ func (c *HTTPSignaler) waitAnswerWS(ctx context.Context, code string) (*Answer, 
 }
 
 func (c *HTTPSignaler) WatchPeer(ctx context.Context, id *crypto.Identity, name string, addrs []string, onConnect func(ConnectRequest)) error {
+	return c.WatchPeerWithTrust(ctx, id, name, addrs, onConnect, nil)
+}
+
+func (c *HTTPSignaler) WatchPeerWithTrust(ctx context.Context, id *crypto.Identity, name string, addrs []string, onConnect func(ConnectRequest), onTrust func(TrustEvent)) error {
 	peerID := id.PeerID()
 	ts := time.Now().Unix()
 	sig := base64.RawURLEncoding.EncodeToString(id.Sign(InboxSignPayload(peerID, ts)))
@@ -168,6 +172,16 @@ func (c *HTTPSignaler) WatchPeer(ctx context.Context, id *crypto.Identity, name 
 			return err
 		}
 		if string(data) == "pong" {
+			continue
+		}
+		var env struct {
+			Kind       string      `json:"kind"`
+			TrustEvent *TrustEvent `json:"trust_event"`
+		}
+		if err := json.Unmarshal(data, &env); err == nil && env.Kind == "trust_event" && env.TrustEvent != nil {
+			if onTrust != nil {
+				onTrust(*env.TrustEvent)
+			}
 			continue
 		}
 		var req ConnectRequest

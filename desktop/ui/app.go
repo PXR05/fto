@@ -18,16 +18,17 @@ import (
 type App struct {
 	backend Backend
 
-	mu          sync.Mutex
-	win         *mygo.Window
-	uiCtx       *ui.Context
-	rootCtx     context.Context
-	onNotify    func(title, body string)
-	onRelaunch  func()
-	seenInbox   map[string]struct{}
-	activeOneOf *OneOffHandle
-	oneOffGen   uint64
-	noticeTimer *time.Timer
+	mu           sync.Mutex
+	win          *mygo.Window
+	uiCtx        *ui.Context
+	rootCtx      context.Context
+	onNotify     func(title, body string)
+	onRelaunch   func()
+	seenInbox    map[string]struct{}
+	notifiedDone map[string]struct{}
+	activeOneOf  *OneOffHandle
+	oneOffGen    uint64
+	noticeTimer  *time.Timer
 
 	tab         *ui.Signal[string]
 	status      *ui.Signal[app.StatusSnapshot]
@@ -86,6 +87,7 @@ func NewApp(backend Backend) *App {
 	return &App{
 		backend:                backend,
 		seenInbox:              make(map[string]struct{}),
+		notifiedDone:           make(map[string]struct{}),
 		tab:                    ui.NewSignal("send"),
 		status:                 ui.NewSignal(app.StatusSnapshot{}),
 		backendMode:            ui.NewSignal(mode),
@@ -190,6 +192,7 @@ func (a *App) Start(ctx context.Context) {
 		return
 	}
 	a.loadInitial(ctx)
+	a.prewarm()
 	go a.runEventLoop(ctx)
 	if !config.IsDev() {
 		a.checkForUpdates(true)
@@ -255,6 +258,17 @@ func (a *App) handleEvent(ev app.Event) {
 	case app.EventTransferProgress:
 		if tp, ok := decodeEventPayload[app.TransferProgressEvent](ev.Data); ok {
 			a.upsertTransfer(tp)
+			a.onTransferCompleted(tp)
+		}
+	case app.EventTrustRequest:
+		if tr, ok := decodeEventPayload[app.TrustRequestEvent](ev.Data); ok {
+			a.setNotice("info", "Trust request from "+tr.Name)
+			a.mu.Lock()
+			nf := a.onNotify
+			a.mu.Unlock()
+			if !notifyTransferComplete("Trust request from "+tr.Name, "Open Peers to accept or decline", "") && nf != nil {
+				nf("Trust request from "+tr.Name, "Open Peers to accept or decline")
+			}
 		}
 	case app.EventInboxUpdated:
 		if payload, ok := decodeEventPayload[app.InboxUpdatedEvent](ev.Data); ok {
@@ -327,6 +341,8 @@ func peersEqual(a, b []app.PeerView) bool {
 			a[i].Source != b[i].Source ||
 			a[i].Trusted != b[i].Trusted ||
 			a[i].AutoAccept != b[i].AutoAccept ||
+			a[i].TrustTier != b[i].TrustTier ||
+			a[i].TrustState != b[i].TrustState ||
 			a[i].Online != b[i].Online {
 			return false
 		}
@@ -491,9 +507,77 @@ func (a *App) clearPaths() {
 	})
 }
 
+func (a *App) prewarm() {
+	if a.backend == nil {
+		return
+	}
+	go a.backend.Prewarm(a.ctx())
+}
+
+func (a *App) AddIncomingPaths(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	a.addPaths(paths)
+	a.post(func() {
+		a.tab.Set("send")
+	})
+	a.prewarm()
+}
+
+func (a *App) onTransferCompleted(tp app.TransferProgressEvent) {
+	if tp.Direction != "receive" || tp.State != "completed" {
+		return
+	}
+	a.mu.Lock()
+	if a.notifiedDone == nil {
+		a.notifiedDone = make(map[string]struct{})
+	}
+	if _, seen := a.notifiedDone[tp.ID]; seen {
+		a.mu.Unlock()
+		return
+	}
+	a.notifiedDone[tp.ID] = struct{}{}
+	nf := a.onNotify
+	a.mu.Unlock()
+
+	if tp.PayloadType == "text" && tp.PeerTrustTier == "self" && tp.TextContent != "" {
+		mygo.Clipboard.WriteText(tp.TextContent)
+		a.setNotice("ok", "Copied text from "+tp.PeerName)
+	}
+
+	title := "Received from " + tp.PeerName
+	if tp.PeerName == "" {
+		title = "Transfer received"
+	}
+	body := tp.FileName
+	if body == "" {
+		body = formatBytes(tp.BytesTransferred)
+	}
+	if !notifyTransferComplete(title, body, tp.SavedPath) && nf != nil {
+		nf(title, body)
+	}
+}
+
 func (a *App) openPath(target string) {
 	go func() {
 		if err := openLocalPath(target); err != nil {
+			a.setNotice("err", err.Error())
+		}
+	}()
+}
+
+func (a *App) revealPath(target string) {
+	go func() {
+		if err := revealInFolder(target); err != nil {
+			a.setNotice("err", err.Error())
+		}
+	}()
+}
+
+func (a *App) openURL(raw string) {
+	go func() {
+		if err := openSafeURL(raw); err != nil {
 			a.setNotice("err", err.Error())
 		}
 	}()

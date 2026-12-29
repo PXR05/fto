@@ -103,6 +103,11 @@ import kotlinx.coroutines.launch
 private enum class ScanMode { NONE, RECEIVE, PAIR }
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        FtoRepository.get(this).prewarm()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -422,6 +427,8 @@ private fun PeersTab(
     val onTrustPeer = remember(repo) { { ticketOrId: String, name: String -> repo.trustPeer(ticketOrId, name) } }
     val onRemovePeer = remember(repo) { { id: String -> repo.removePeer(id) } }
     val onSetAutoAccept = remember(repo) { { id: String, enabled: Boolean -> repo.setAutoAccept(id, enabled) } }
+    val onSetTrustTier = remember(repo) { { id: String, tier: String -> repo.setTrustTier(id, tier) } }
+    val onRespondTrust = remember(repo) { { id: String, accept: Boolean -> repo.respondTrustRequest(id, accept) } }
 
     PeersScreen(
         deviceName = status.deviceName.ifBlank { settings.deviceName },
@@ -434,6 +441,8 @@ private fun PeersTab(
         onTrustPeer = onTrustPeer,
         onRemovePeer = onRemovePeer,
         onSetAutoAccept = onSetAutoAccept,
+        onSetTrustTier = onSetTrustTier,
+        onRespondTrust = onRespondTrust,
         onScanPeerQr = onScanPeerQr
     )
 }
@@ -444,12 +453,16 @@ private fun SettingsTab(repo: FtoRepository) {
     val scope = rememberCoroutineScope()
     val status by repo.status.collectAsState()
     val settings by repo.settings.collectAsState()
+    val peers by repo.peers.collectAsState()
+    val hasSavedPeers = peers.any { it.trusted || it.trustState == "pending_outbound" || it.trustState == "pending_inbound" }
     var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
 
     SettingsScreen(
         signalConnected = status.signalWsConnected,
+        hasSavedPeers = hasSavedPeers,
         settings = settings,
         updateState = updateState,
+        onRetrySignal = { repo.reconnectSignal() },
         onCheckUpdate = {
             scope.launch {
                 updateState = UpdateState.Checking

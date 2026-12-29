@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"fto/internal/app"
-	"fto/internal/config"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -64,8 +63,20 @@ func (a *App) viewPeerRow(peer app.PeerView) {
 	if peer.Source != "" {
 		meta = append(meta, peer.Source)
 	}
-	if peer.Trusted {
-		meta = append(meta, "trusted")
+	if peer.TrustState == "pending_inbound" {
+		meta = append(meta, "trust request")
+	} else if peer.TrustState == "pending_outbound" {
+		meta = append(meta, "pending approval")
+	} else if peer.Trusted {
+		tier := peer.TrustTier
+		if tier == "" {
+			if peer.AutoAccept {
+				tier = "trusted"
+			} else {
+				tier = "ask"
+			}
+		}
+		meta = append(meta, tier)
 	}
 	if len(meta) == 0 {
 		meta = append(meta, shortHash(peer.Fingerprint))
@@ -110,10 +121,25 @@ func (a *App) viewPeerRow(peer app.PeerView) {
 		})
 
 		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
-			if peer.Trusted {
-				ui.Show(func() bool { return a.cfgPolicy.Get() != config.PolicyTrusted }, func() {
-					a.viewAutoAcceptToggle(peerRef, peer.AutoAccept)
-				})
+			if peer.TrustState == "pending_inbound" {
+				iconButton(iconCheck, 13, "Accept", func() {
+					a.respondTrustRequest(peerRef, true)
+				}, stylePrimaryBtn, s.PaddingX(12), s.PaddingY(7), s.FontSize(13))
+				iconButton(iconClose, 13, "Decline", func() {
+					a.respondTrustRequest(peerRef, false)
+				}, styleSecondaryBtn, s.PaddingX(12), s.PaddingY(7), s.FontSize(13))
+				return
+			}
+			if peer.Trusted || peer.TrustState == "pending_outbound" {
+				activeTier := peer.TrustTier
+				if activeTier == "" {
+					if peer.AutoAccept {
+						activeTier = "trusted"
+					} else {
+						activeTier = "ask"
+					}
+				}
+				a.viewTrustTierSelector(peerRef, activeTier)
 			} else {
 				iconButton(nil, 0, "Trust", func() {
 					a.trustDiscoveredPeer(peerRef)
@@ -123,9 +149,10 @@ func (a *App) viewPeerRow(peer app.PeerView) {
 			iconButton(iconSend, 14, "Send", func() {
 				a.targetPeer.Set(peerRef)
 				a.tab.Set("send")
+				a.prewarm()
 			}, stylePrimaryBtn, s.PaddingX(14), s.PaddingY(8), s.FontSize(14))
 
-			if peer.Trusted {
+			if peer.Trusted || peer.TrustState == "pending_outbound" {
 				ghostIconButton(iconClose, 16, func() {
 					a.removePeer(peerRef)
 				}, s.Padding(8))
@@ -134,35 +161,65 @@ func (a *App) viewPeerRow(peer app.PeerView) {
 	})
 }
 
-func (a *App) viewAutoAcceptToggle(peerRef string, enabled bool) {
-	autoBg := colorSurface
-	autoBorder := colorLineStrong
-	autoText := colorMuted
-	autoDot := colorDim
-	if enabled {
-		autoBg = colorAccentTint
-		autoBorder = colorAccent
-		autoText = colorAccent
-		autoDot = colorAccent
+func (a *App) viewTrustTierSelector(peerRef, activeTier string) {
+	tiers := []struct {
+		id    string
+		label string
+	}{
+		{"self", "Self"},
+		{"trusted", "Trusted"},
+		{"ask", "Ask"},
 	}
-	ui.ButtonBase().OnClick(func() {
-		a.togglePeerAutoAccept(peerRef, !enabled)
-	}).Style(
-		s.Background(autoBg),
+	ui.Row().Style(
+		s.Background(colorSurface),
 		s.BorderWidth(1),
-		s.BorderColor(autoBorder),
+		s.BorderColor(colorLineStrong),
 		s.Radius(999),
-		s.PaddingX(12),
-		s.PaddingY(8),
-		s.Gap(7),
+		s.Padding(3),
+		s.Gap(2),
 		s.Align(s.Center),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.BorderColor(colorMuted)),
-		ui.Animate(trFast),
 	).Children(func() {
-		statusDot(autoDot, 7)
-		ui.Text("Auto-accept").Style(s.Font(fontDisplay), s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(autoText))
+		for _, t := range tiers {
+			t := t
+			selected := activeTier == t.id
+			bg := s.Transparent
+			fg := colorMuted
+			if selected {
+				bg = colorAccentTint
+				fg = colorAccent
+			}
+			ui.ButtonBase().OnClick(func() {
+				if !selected {
+					a.setPeerTrustTier(peerRef, t.id)
+				}
+			}).Style(
+				s.Background(bg),
+				s.Radius(999),
+				s.PaddingX(10),
+				s.PaddingY(5),
+				s.Cursor(s.CursorPointer),
+				ui.Animate(trFast),
+			).Children(func() {
+				ui.Text(t.label).Style(s.Font(fontDisplay), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg))
+			})
+		}
 	})
+}
+
+func (a *App) setPeerTrustTier(peerRef, tier string) {
+	a.mutatePeers(func(ctx context.Context) error {
+		return a.backend.SetTrustTier(ctx, peerRef, tier)
+	}, "Updated trust tier to "+tier, nil)
+}
+
+func (a *App) respondTrustRequest(peerRef string, accept bool) {
+	label := "Declined trust request"
+	if accept {
+		label = "Accepted trust request"
+	}
+	a.mutatePeers(func(ctx context.Context) error {
+		return a.backend.RespondTrustRequest(ctx, peerRef, accept)
+	}, label, nil)
 }
 
 func (a *App) openAddPeerDialog() {
@@ -287,12 +344,6 @@ func (a *App) trustDiscoveredPeer(name string) {
 	a.mutatePeers(func(ctx context.Context) error {
 		return a.backend.TrustPeer(ctx, app.TrustRequest{IDOrName: name})
 	}, "Trusted "+name, nil)
-}
-
-func (a *App) togglePeerAutoAccept(name string, enabled bool) {
-	a.mutatePeers(func(ctx context.Context) error {
-		return a.backend.SetAutoAccept(ctx, name, enabled)
-	}, "", nil)
 }
 
 func (a *App) removePeer(name string) {

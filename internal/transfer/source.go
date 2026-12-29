@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"mime"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +34,52 @@ type FileSink interface {
 	OpenTemp(relPath string, size int64) (io.WriteCloser, int64, error)
 	Commit(relPath string, tempWriter io.WriteCloser) (string, error)
 	Abort(relPath string, tempWriter io.WriteCloser) error
+}
+
+type TypedFileSink interface {
+	FileSink
+	OpenTempTyped(relPath string, size int64, payloadType, mimeType string) (io.WriteCloser, int64, error)
+}
+
+const MaxInlineTextBytes = 64 * 1024
+
+type TextSource struct {
+	text        string
+	name        string
+	payloadType string
+	mimeType    string
+}
+
+func NewTextSource(text string, isURL bool) *TextSource {
+	trimmed := strings.TrimSpace(text)
+	pt := protocol.PayloadText
+	name := "text.txt"
+	mt := "text/plain; charset=utf-8"
+	if isURL || protocol.IsSafeWebURL(trimmed) {
+		if protocol.IsSafeWebURL(trimmed) {
+			pt = protocol.PayloadURL
+			name = "link.txt"
+			mt = "text/uri-list"
+			text = trimmed
+		}
+	}
+	return &TextSource{
+		text:        text,
+		name:        name,
+		payloadType: pt,
+		mimeType:    mt,
+	}
+}
+
+func (t *TextSource) Name() string        { return t.name }
+func (t *TextSource) RelPath() string     { return t.name }
+func (t *TextSource) Size() int64         { return int64(len(t.text)) }
+func (t *TextSource) IsDir() bool         { return false }
+func (t *TextSource) PayloadType() string { return t.payloadType }
+func (t *TextSource) MIMEType() string    { return t.mimeType }
+func (t *TextSource) Text() string        { return t.text }
+func (t *TextSource) Open() (io.ReadCloser, error) {
+	return io.NopCloser(bytes.NewReader([]byte(t.text))), nil
 }
 
 type PathFileSource struct {
@@ -243,16 +291,36 @@ func BuildManifestFromSources(sources []FileSource, chunkSize int, compress bool
 	if len(sources) == 1 && !sources[0].IsDir() {
 		src := sources[0]
 		h := sha256.New()
-		_, _ = fmt.Fprintf(h, "%s|%d", src.Name(), src.Size())
+		_, _ = fmt.Fprintf(h, "%s|%d|%d", src.Name(), src.Size(), time.Now().UnixNano())
+		pt := protocol.PayloadFile
+		mt := mime.TypeByExtension(strings.ToLower(filepath.Ext(src.Name())))
+		if idx := strings.IndexByte(mt, ';'); idx >= 0 {
+			mt = strings.TrimSpace(mt[:idx])
+		}
+		inlineText := ""
+		if ts, ok := src.(*TextSource); ok {
+			pt = ts.PayloadType()
+			mt = ts.MIMEType()
+			if len(ts.Text()) <= MaxInlineTextBytes {
+				inlineText = ts.Text()
+			}
+		} else if ps, ok := src.(*PathFileSource); ok {
+			pt, mt = protocol.ClassifyFilePayload(ps.path)
+		} else if strings.HasPrefix(mt, "image/") || strings.HasPrefix(mt, "video/") {
+			pt = protocol.PayloadMedia
+		}
 		return &protocol.Manifest{
-			TransferID: hex.EncodeToString(h.Sum(nil))[:16],
-			Name:       src.Name(),
-			TotalSize:  src.Size(),
-			EntryCount: 1,
-			IsArchive:  false,
-			Compressed: false,
-			Resumable:  false,
-			ChunkSize:  chunkSize,
+			TransferID:  hex.EncodeToString(h.Sum(nil))[:16],
+			Name:        src.Name(),
+			TotalSize:   src.Size(),
+			EntryCount:  1,
+			IsArchive:   false,
+			Compressed:  false,
+			Resumable:   false,
+			ChunkSize:   chunkSize,
+			PayloadType: pt,
+			MIMEType:    mt,
+			InlineText:  inlineText,
 		}, nil
 	}
 
@@ -271,15 +339,20 @@ func BuildManifestFromSources(sources []FileSource, chunkSize int, compress bool
 	if len(sources) > 1 {
 		name = fmt.Sprintf("%s_and_%d_more", name, len(sources)-1)
 	}
+	pt := protocol.PayloadBundle
+	if entryCount <= 1 {
+		pt = protocol.PayloadFile
+	}
 	return &protocol.Manifest{
-		TransferID: hex.EncodeToString(h.Sum(nil))[:16],
-		Name:       name,
-		TotalSize:  totalSize,
-		EntryCount: entryCount,
-		IsArchive:  true,
-		Compressed: compress,
-		Resumable:  false,
-		ChunkSize:  chunkSize,
+		TransferID:  hex.EncodeToString(h.Sum(nil))[:16],
+		Name:        name,
+		TotalSize:   totalSize,
+		EntryCount:  entryCount,
+		IsArchive:   true,
+		Compressed:  compress,
+		Resumable:   false,
+		ChunkSize:   chunkSize,
+		PayloadType: pt,
 	}, nil
 }
 

@@ -79,8 +79,14 @@ func (f *fakeBackend) RefreshPeers(ctx context.Context) ([]app.PeerView, error) 
 	return f.Peers(ctx)
 }
 
-func (f *fakeBackend) TrustPeer(_ context.Context, _ app.TrustRequest) error { return nil }
-func (f *fakeBackend) RemovePeer(_ context.Context, _ string) error          { return nil }
+func (f *fakeBackend) TrustPeer(_ context.Context, _ app.TrustRequest) error         { return nil }
+func (f *fakeBackend) RemovePeer(_ context.Context, _ string) error                  { return nil }
+func (f *fakeBackend) SetTrustTier(_ context.Context, _ string, _ string) error      { return nil }
+func (f *fakeBackend) RespondTrustRequest(_ context.Context, _ string, _ bool) error { return nil }
+func (f *fakeBackend) SendText(_ context.Context, req app.SendTextRequest) (*app.SendResult, error) {
+	return &app.SendResult{PeerName: req.To, BytesSent: int64(len(req.Text))}, nil
+}
+func (f *fakeBackend) Prewarm(_ context.Context) {}
 func (f *fakeBackend) SetAutoAccept(_ context.Context, _ string, _ bool) error {
 	return nil
 }

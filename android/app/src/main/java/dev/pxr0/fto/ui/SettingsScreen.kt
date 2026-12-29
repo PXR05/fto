@@ -65,8 +65,10 @@ import java.io.File
 @Composable
 fun SettingsScreen(
     signalConnected: Boolean,
+    hasSavedPeers: Boolean,
     settings: DaemonSettings,
     updateState: UpdateState,
+    onRetrySignal: () -> Unit,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: (ReleaseInfo) -> Unit,
     onInstallUpdate: (File) -> Unit,
@@ -160,8 +162,19 @@ fun SettingsScreen(
             FtoDivider()
             Spacer(modifier = Modifier.height(20.dp))
 
+            val canRetrySignal = !signalConnected && signalUrl.isNotBlank() && hasSavedPeers
+            val signalStatusText = when {
+                signalConnected -> "Connected"
+                signalUrl.isBlank() -> "Off"
+                !hasSavedPeers -> "Idle · no saved peers"
+                else -> "Offline · Retry"
+            }
             val signalColor by animateColorAsState(
-                targetValue = if (signalConnected) FtoColors.Good else FtoColors.Dim,
+                targetValue = when {
+                    signalConnected -> FtoColors.Good
+                    canRetrySignal -> FtoColors.Accent
+                    else -> FtoColors.Dim
+                },
                 animationSpec = tween(220),
                 label = "signalColor"
             )
@@ -177,12 +190,27 @@ fun SettingsScreen(
                     fontSize = 18.sp,
                     color = FtoColors.Ink
                 )
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(signalColor)
-                )
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = canRetrySignal) { onRetrySignal() }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(signalColor)
+                    )
+                    Text(
+                        text = signalStatusText,
+                        fontFamily = FontMono,
+                        fontSize = 11.sp,
+                        color = if (canRetrySignal) FtoColors.Accent else FtoColors.Muted
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(12.dp))
             FtoTextField(

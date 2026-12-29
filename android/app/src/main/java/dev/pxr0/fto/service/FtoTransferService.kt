@@ -7,6 +7,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -18,6 +20,8 @@ import dev.pxr0.fto.data.InboxItem
 import dev.pxr0.fto.data.TransferProgress
 import dev.pxr0.fto.data.formatBytes
 import dev.pxr0.fto.data.formatSpeed
+import dev.pxr0.fto.util.isSafeWebUrl
+import dev.pxr0.fto.util.resolveSavedContentUri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -233,18 +237,7 @@ class FtoTransferService : Service() {
         )
     }
     private fun ensureChannels() {
-        val transferChannel = NotificationChannel(
-            CHANNEL_TRANSFERS,
-            "Active transfers",
-            NotificationManager.IMPORTANCE_LOW
-        )
-        val inboxChannel = NotificationChannel(
-            CHANNEL_INBOX,
-            "Incoming transfers",
-            NotificationManager.IMPORTANCE_HIGH
-        )
-        nm.createNotificationChannel(transferChannel)
-        nm.createNotificationChannel(inboxChannel)
+        ensureChannelsFor(nm)
     }
     private fun acquireMulticastLock() {
         runCatching {
@@ -266,6 +259,8 @@ class FtoTransferService : Service() {
     companion object {
         private const val CHANNEL_TRANSFERS = "fto_transfers"
         private const val CHANNEL_INBOX = "fto_inbox"
+        private const val CHANNEL_COMPLETE = "fto_complete_v2"
+        private const val CHANNEL_TRUST = "fto_trust"
         private const val TRANSFER_NOTIFICATION_ID = 1001
         private const val INBOX_NOTIFICATION_ID = 1002
         const val ACTION_START = "dev.pxr0.fto.action.START"
@@ -283,6 +278,186 @@ class FtoTransferService : Service() {
                 action = ACTION_START
             }
             runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+
+        fun ensureChannelsFor(nm: NotificationManager) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_TRANSFERS, "Active transfers", NotificationManager.IMPORTANCE_LOW)
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_INBOX, "Incoming transfers", NotificationManager.IMPORTANCE_HIGH)
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_COMPLETE, "Completed transfers", NotificationManager.IMPORTANCE_HIGH)
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_TRUST, "Trust requests", NotificationManager.IMPORTANCE_HIGH)
+            )
+        }
+
+        fun showCompletedNotification(context: Context, tp: TransferProgress) {
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                ensureChannelsFor(nm)
+                val notifId = 2000 + (tp.id.hashCode() and 0x7FFF)
+                val title = if (tp.peerName.isNotBlank()) "Received from ${tp.peerName}" else "Transfer received"
+                val body = when (tp.payloadType) {
+                    "text", "url" -> tp.textContent.ifBlank { tp.fileName }.take(120)
+                    else -> "${tp.fileName.ifBlank { "File" }} (${formatBytes(tp.bytesTransferred)})"
+                }
+                val contentIntent = PendingIntent.getActivity(
+                    context,
+                    notifId,
+                    Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val builder = NotificationCompat.Builder(context, CHANNEL_COMPLETE)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setAutoCancel(true)
+                    .setContentIntent(contentIntent)
+
+                when {
+                    tp.payloadType == "url" && isSafeWebUrl(tp.textContent) -> {
+                        val openUrlIntent = PendingIntent.getBroadcast(
+                            context,
+                            notifId + 1,
+                            Intent(context, NotificationActionReceiver::class.java).apply {
+                                action = NotificationActionReceiver.ACTION_OPEN_URL
+                                putExtra(NotificationActionReceiver.EXTRA_TEXT_CONTENT, tp.textContent)
+                                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                            },
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        val copyIntent = PendingIntent.getBroadcast(
+                            context,
+                            notifId + 2,
+                            Intent(context, NotificationActionReceiver::class.java).apply {
+                                action = NotificationActionReceiver.ACTION_COPY_TEXT
+                                putExtra(NotificationActionReceiver.EXTRA_TEXT_CONTENT, tp.textContent)
+                                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                            },
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        builder.addAction(0, "Open Link", openUrlIntent)
+                        builder.addAction(0, "Copy", copyIntent)
+                    }
+                    tp.payloadType == "text" && tp.textContent.isNotBlank() -> {
+                        val copyIntent = PendingIntent.getBroadcast(
+                            context,
+                            notifId + 1,
+                            Intent(context, NotificationActionReceiver::class.java).apply {
+                                action = NotificationActionReceiver.ACTION_COPY_TEXT
+                                putExtra(NotificationActionReceiver.EXTRA_TEXT_CONTENT, tp.textContent)
+                                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                            },
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        builder.addAction(0, "Copy", copyIntent)
+                    }
+                    tp.savedPath.isNotBlank() -> {
+                        val openIntent = PendingIntent.getBroadcast(
+                            context,
+                            notifId + 1,
+                            Intent(context, NotificationActionReceiver::class.java).apply {
+                                action = NotificationActionReceiver.ACTION_OPEN_FILE
+                                putExtra(NotificationActionReceiver.EXTRA_SAVED_PATH, tp.savedPath)
+                                putExtra(NotificationActionReceiver.EXTRA_FILE_NAME, tp.fileName)
+                                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                            },
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        val shareIntent = PendingIntent.getBroadcast(
+                            context,
+                            notifId + 2,
+                            Intent(context, NotificationActionReceiver::class.java).apply {
+                                action = NotificationActionReceiver.ACTION_SHARE_FILE
+                                putExtra(NotificationActionReceiver.EXTRA_SAVED_PATH, tp.savedPath)
+                                putExtra(NotificationActionReceiver.EXTRA_FILE_NAME, tp.fileName)
+                                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                            },
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        builder.addAction(0, "Open", openIntent)
+                        builder.addAction(0, "Share", shareIntent)
+
+                        if (tp.payloadType == "media" && tp.mimeType.startsWith("image/")) {
+                            val bmp = loadPreviewBitmap(context, tp.savedPath, tp.fileName)
+                            if (bmp != null) {
+                                builder.setLargeIcon(bmp)
+                                builder.setStyle(
+                                    NotificationCompat.BigPictureStyle()
+                                        .bigPicture(bmp)
+                                        .bigLargeIcon(null as Bitmap?)
+                                )
+                            }
+                        }
+                    }
+                }
+                nm.notify(notifId, builder.build())
+            }
+        }
+
+        fun showTrustRequestNotification(context: Context, peerId: String, peerName: String) {
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                ensureChannelsFor(nm)
+                val notifId = 3000 + (peerId.hashCode() and 0x7FFF)
+                val acceptIntent = PendingIntent.getBroadcast(
+                    context,
+                    notifId + 1,
+                    Intent(context, NotificationActionReceiver::class.java).apply {
+                        action = NotificationActionReceiver.ACTION_ACCEPT_TRUST
+                        putExtra(NotificationActionReceiver.EXTRA_PEER_ID, peerId)
+                        putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val declineIntent = PendingIntent.getBroadcast(
+                    context,
+                    notifId + 2,
+                    Intent(context, NotificationActionReceiver::class.java).apply {
+                        action = NotificationActionReceiver.ACTION_DECLINE_TRUST
+                        putExtra(NotificationActionReceiver.EXTRA_PEER_ID, peerId)
+                        putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val openIntent = PendingIntent.getActivity(
+                    context,
+                    notifId,
+                    Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val notif = NotificationCompat.Builder(context, CHANNEL_TRUST)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("Trust request from $peerName")
+                    .setContentText("$peerName wants to pair with this device")
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .setContentIntent(openIntent)
+                    .addAction(0, "Accept", acceptIntent)
+                    .addAction(0, "Decline", declineIntent)
+                    .build()
+                nm.notify(notifId, notif)
+            }.onFailure {
+                android.util.Log.e("FtoTransferService", "showTrustRequestNotification failed", it)
+            }
+        }
+
+        private fun loadPreviewBitmap(context: Context, savedPath: String, fileName: String): Bitmap? {
+            val resolved = resolveSavedContentUri(context, savedPath, fileName) ?: return null
+            return runCatching {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                context.contentResolver.openInputStream(resolved.first)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, opts)
+                }
+            }.getOrNull()
         }
     }
 }

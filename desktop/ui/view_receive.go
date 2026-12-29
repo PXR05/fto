@@ -118,7 +118,7 @@ func (a *App) viewReceive() {
 
 				ui.Show(func() bool { return len(a.transfers.Get()) > 0 }, func() {
 					ui.Box().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-						a.viewActivityTile(trMorphTertiary, len(a.inbox.Get()) == 0)
+						a.viewActivityTile(trMorphTertiary, len(a.inbox.Peek()) == 0)
 					})
 				})
 			})

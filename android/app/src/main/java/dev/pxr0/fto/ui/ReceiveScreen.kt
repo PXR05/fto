@@ -59,6 +59,8 @@ import dev.pxr0.fto.ui.theme.MonoTracking
 import dev.pxr0.fto.ui.theme.FontSatoshi
 import dev.pxr0.fto.ui.theme.FtoColors
 import dev.pxr0.fto.ui.theme.FtoIcons
+import dev.pxr0.fto.util.isSafeWebUrl
+import dev.pxr0.fto.util.openSafeWebUrl
 import dev.pxr0.fto.util.openSavedTransfer
 import dev.pxr0.fto.util.pasteText
 
@@ -231,7 +233,16 @@ fun ReceiveScreen(
                                     onCancel = onCancelTransfer,
                                     liveFlow = transferFlowProvider(tx.id),
                                     collectLiveProvider = isActiveTabProvider,
-                                    onOpen = { openSavedTransfer(context, it.savedPath, it.fileName) }
+                                    onOpen = {
+                                        when {
+                                            it.payloadType == "url" && isSafeWebUrl(it.textContent) -> openSafeWebUrl(context, it.textContent)
+                                            it.payloadType == "text" && it.textContent.isNotBlank() -> {
+                                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                                cm.setPrimaryClip(android.content.ClipData.newPlainText("FTO", it.textContent))
+                                            }
+                                            else -> openSavedTransfer(context, it.savedPath, it.fileName)
+                                        }
+                                    }
                                 )
                                 FtoDivider()
                             }

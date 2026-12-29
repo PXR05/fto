@@ -17,6 +17,7 @@ type StatusSnapshot = daemon.StatusResponse
 type PeerView = daemon.PeerView
 type TrustRequest = daemon.TrustRequest
 type SendRequest = daemon.SendRequest
+type SendTextRequest = daemon.SendTextRequest
 type SendResult = daemon.SendResponse
 type InboxItem = daemon.InboxItem
 
@@ -158,6 +159,22 @@ func (e *Engine) RemovePeer(idOrName string) error {
 
 func (e *Engine) SetAutoAccept(idOrName string, enabled bool) error {
 	return e.daemon.SetAutoAccept(idOrName, enabled)
+}
+
+func (e *Engine) SetTrustTier(idOrName, tier string) error {
+	return e.daemon.SetTrustTier(idOrName, tier)
+}
+
+func (e *Engine) RespondTrustRequest(peerID string, accept bool) error {
+	return e.daemon.RespondTrustRequest(peerID, accept)
+}
+
+func (e *Engine) SendText(ctx context.Context, req SendTextRequest) (*SendResult, error) {
+	return e.daemon.SendText(ctx, req)
+}
+
+func (e *Engine) Prewarm(ctx context.Context) {
+	e.daemon.Prewarm(ctx)
 }
 
 func (e *Engine) PairTicket() (string, error) {

@@ -10,9 +10,10 @@ import (
 )
 
 var (
-	ErrTransferRejected = errors.New("transfer rejected by receiver")
-	ErrInvalidToken     = errors.New("session token mismatch")
-	ErrChecksumMismatch = errors.New("SHA-256 checksum mismatch")
+	ErrTransferRejected   = errors.New("transfer rejected by receiver")
+	ErrInvalidToken       = errors.New("session token mismatch")
+	ErrChecksumMismatch   = errors.New("SHA-256 checksum mismatch")
+	ErrOptimisticRejected = errors.New("optimistic_rejected")
 )
 
 type State int
@@ -51,6 +52,7 @@ type Progress struct {
 	Manifest         *protocol.Manifest
 	SHA256           string
 	SavedPath        string
+	TextContent      string
 	Error            error
 }
 
@@ -77,6 +79,7 @@ type Result struct {
 	ResumedFrom      int64
 	SHA256           string
 	SavedPath        string
+	TextContent      string
 	PathType         transport.PathType
 	Duration         time.Duration
 }

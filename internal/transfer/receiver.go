@@ -24,14 +24,20 @@ type readDeadlineSetter interface {
 type ApproveFunc func(ctx context.Context, m protocol.Manifest, remoteAddr string, pathType transport.PathType, resumeOffset int64) (destDir string, accept bool, err error)
 
 type Receiver struct {
-	cfg      config.Config
-	approve  ApproveFunc
-	reporter Reporter
-	sink     FileSink
+	cfg             config.Config
+	approve         ApproveFunc
+	reporter        Reporter
+	sink            FileSink
+	allowOptimistic bool
 }
 
 func (r *Receiver) WithFileSink(sink FileSink) *Receiver {
 	r.sink = sink
+	return r
+}
+
+func (r *Receiver) WithAllowOptimistic(allow bool) *Receiver {
+	r.allowOptimistic = allow
 	return r
 }
 
@@ -215,8 +221,33 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		deadlineDst: dataStream,
 	}
 
-	if useSink {
-		sinkWriter, _, err = r.sink.OpenTemp(safeName, manifest.TotalSize)
+	isInlineText := (manifest.EffectivePayloadType() == protocol.PayloadText || manifest.EffectivePayloadType() == protocol.PayloadURL) && manifest.InlineText != "" && len(manifest.InlineText) <= MaxInlineTextBytes
+	if isInlineText {
+		buf := make([]byte, r.cfg.ChunkSize)
+		for {
+			if ctx.Err() != nil {
+				streamErr = ctx.Err()
+				break
+			}
+			n, rerr := idleReader.Read(buf)
+			if n > 0 {
+				_, _ = hasher.Write(buf[:n])
+				reportTick(int64(n))
+			}
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				streamErr = rerr
+				break
+			}
+		}
+	} else if useSink {
+		if typed, ok := r.sink.(TypedFileSink); ok {
+			sinkWriter, _, err = typed.OpenTempTyped(safeName, manifest.TotalSize, manifest.EffectivePayloadType(), manifest.MIMEType)
+		} else {
+			sinkWriter, _, err = r.sink.OpenTemp(safeName, manifest.TotalSize)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -300,7 +331,11 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 			streamErr = closeErr
 		}
 	} else {
-		extractDir = protocol.ResolveConflictPath(filepath.Join(destDir, safeName))
+		folderName := safeName
+		if manifest.EffectivePayloadType() == protocol.PayloadBundle {
+			folderName = fmt.Sprintf("%s_%s", time.Now().Format("2006-01-02"), safeName)
+		}
+		extractDir = protocol.ResolveConflictPath(filepath.Join(destDir, folderName))
 
 		if err := os.MkdirAll(extractDir, 0o755); err != nil {
 			return nil, err
@@ -394,7 +429,9 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		return nil, err
 	}
 
-	if useSink {
+	if isInlineText {
+		savedPath = ""
+	} else if useSink {
 		committedPath, cerr := r.sink.Commit(safeName, sinkWriter)
 		if cerr != nil {
 			_ = protocol.WriteFrame(ctrl, protocol.MsgAck, protocol.AckPayload{OK: false, Error: cerr.Error()})
@@ -420,6 +457,10 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 	var drain [1]byte
 	_, _ = ctrl.Read(drain[:])
 
+	textContent := ""
+	if isInlineText {
+		textContent = manifest.InlineText
+	}
 	r.report(Progress{
 		State:            StateCompleted,
 		BytesTransferred: receivedBytes,
@@ -428,6 +469,7 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		Manifest:         &manifest,
 		SHA256:           gotSHA,
 		SavedPath:        savedPath,
+		TextContent:      textContent,
 		PathType:         session.PathType(),
 	})
 
@@ -437,6 +479,7 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		ResumedFrom:      effectiveOffset,
 		SHA256:           gotSHA,
 		SavedPath:        savedPath,
+		TextContent:      textContent,
 		PathType:         session.PathType(),
 		Duration:         time.Since(start),
 	}, nil

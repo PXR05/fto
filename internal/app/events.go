@@ -9,6 +9,7 @@ type TransferProgressEvent = daemon.TransferProgressEvent
 type InboxUpdatedEvent = daemon.InboxUpdatedEvent
 type PeersUpdatedEvent = daemon.PeersUpdatedEvent
 type ErrorEvent = daemon.ErrorEvent
+type TrustRequestEvent = daemon.TrustRequestEvent
 
 const (
 	EventTransferProgress = daemon.EventTransferProgress
@@ -16,4 +17,5 @@ const (
 	EventPeersUpdated     = daemon.EventPeersUpdated
 	EventDaemonStatus     = daemon.EventDaemonStatus
 	EventError            = daemon.EventError
+	EventTrustRequest     = daemon.EventTrustRequest
 )

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"fto/internal/app"
+	"fto/internal/protocol"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -95,13 +96,40 @@ func (a *App) viewTransferRow(id string) {
 			)
 			ui.Show(func() bool {
 				tr := sig.Get()
-				return tr.State == "completed" && tr.SavedPath != ""
+				return tr.State == "completed" && tr.PayloadType == "url" && protocol.IsSafeWebURL(tr.TextContent)
 			}, func() {
 				ui.ButtonBase().OnClick(func() {
-					a.openPath(sig.Peek().SavedPath)
+					a.openURL(sig.Peek().TextContent)
 				}).Style(styleGhostIconBtn, s.Gap(6), s.PaddingX(8), s.PaddingY(4), s.NoShrink(true)).Children(func() {
-					ui.Icon(iconFolder).Style(s.Width(12), s.Height(12), s.TextColor(colorInk))
-					ui.Text("Open").Style(s.Font(fontDisplay), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colorInk))
+					ui.Text("Open Link").Style(s.Font(fontDisplay), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colorAccent))
+				})
+			})
+			ui.Show(func() bool {
+				tr := sig.Get()
+				return tr.State == "completed" && (tr.PayloadType == "text" || tr.PayloadType == "url") && tr.TextContent != ""
+			}, func() {
+				ui.ButtonBase().OnClick(func() {
+					a.copyText(sig.Peek().TextContent, "Text")
+				}).Style(styleGhostIconBtn, s.Gap(6), s.PaddingX(8), s.PaddingY(4), s.NoShrink(true)).Children(func() {
+					ui.Icon(iconCopy).Style(s.Width(12), s.Height(12), s.TextColor(colorInk))
+					ui.Text("Copy").Style(s.Font(fontDisplay), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colorInk))
+				})
+			})
+			ui.Show(func() bool {
+				tr := sig.Get()
+				return tr.State == "completed" && tr.SavedPath != ""
+			}, func() {
+				ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
+					ui.ButtonBase().OnClick(func() {
+						a.openPath(sig.Peek().SavedPath)
+					}).Style(styleGhostIconBtn, s.Gap(5), s.PaddingX(8), s.PaddingY(4), s.NoShrink(true)).Children(func() {
+						ui.Text("Open").Style(s.Font(fontDisplay), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colorInk))
+					})
+					ui.ButtonBase().OnClick(func() {
+						a.revealPath(sig.Peek().SavedPath)
+					}).Style(styleGhostIconBtn, s.Gap(5), s.PaddingX(6), s.PaddingY(4), s.NoShrink(true)).Children(func() {
+						ui.Icon(iconFolder).Style(s.Width(12), s.Height(12), s.TextColor(colorMuted))
+					})
 				})
 			})
 			ui.Show(func() bool { return isTransferActive(sig.Get().State) }, func() {

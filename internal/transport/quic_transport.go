@@ -75,5 +75,6 @@ func defaultQUICConfig(overICE bool, idleTimeout time.Duration) *quic.Config {
 		InitialStreamReceiveWindow: 2 << 20,
 		MaxStreamReceiveWindow:     16 << 20,
 		MaxConnectionReceiveWindow: 32 << 20,
+		Allow0RTT:                  true,
 	}
 }

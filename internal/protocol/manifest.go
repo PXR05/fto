@@ -7,20 +7,80 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
+const (
+	PayloadFile   = "file"
+	PayloadMedia  = "media"
+	PayloadText   = "text"
+	PayloadURL    = "url"
+	PayloadBundle = "bundle"
+)
+
 type Manifest struct {
-	TransferID string `json:"transfer_id"`
-	Name       string `json:"name"`
-	TotalSize  int64  `json:"total_size"`
-	EntryCount int    `json:"entry_count"`
-	IsArchive  bool   `json:"is_archive"`
-	Compressed bool   `json:"compressed"`
-	Resumable  bool   `json:"resumable"`
-	ChunkSize  int    `json:"chunk_size"`
+	TransferID  string `json:"transfer_id"`
+	Name        string `json:"name"`
+	TotalSize   int64  `json:"total_size"`
+	EntryCount  int    `json:"entry_count"`
+	IsArchive   bool   `json:"is_archive"`
+	Compressed  bool   `json:"compressed"`
+	Resumable   bool   `json:"resumable"`
+	ChunkSize   int    `json:"chunk_size"`
+	PayloadType string `json:"payload_type,omitempty"`
+	MIMEType    string `json:"mime_type,omitempty"`
+	InlineText  string `json:"inline_text,omitempty"`
+}
+
+func (m Manifest) EffectivePayloadType() string {
+	switch m.PayloadType {
+	case PayloadFile, PayloadMedia, PayloadText, PayloadURL, PayloadBundle:
+		return m.PayloadType
+	}
+	if m.IsArchive && m.EntryCount > 1 {
+		return PayloadBundle
+	}
+	return PayloadFile
+}
+
+func ClassifyFilePayload(path string) (string, string) {
+	m := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
+	if idx := strings.IndexByte(m, ';'); idx >= 0 {
+		m = strings.TrimSpace(m[:idx])
+	}
+	if m == "" {
+		if f, err := os.Open(path); err == nil {
+			buf := make([]byte, 512)
+			n, _ := f.Read(buf)
+			_ = f.Close()
+			if n > 0 {
+				m = http.DetectContentType(buf[:n])
+				if idx := strings.IndexByte(m, ';'); idx >= 0 {
+					m = strings.TrimSpace(m[:idx])
+				}
+			}
+		}
+	}
+	if strings.HasPrefix(m, "image/") || strings.HasPrefix(m, "video/") {
+		return PayloadMedia, m
+	}
+	return PayloadFile, m
+}
+
+func IsSafeWebURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	return strings.TrimSpace(u.Host) != ""
 }
 
 func BuildManifest(paths []string, chunkSize int, compress bool) (*Manifest, error) {
@@ -39,15 +99,18 @@ func BuildManifest(paths []string, chunkSize int, compress bool) (*Manifest, err
 			if err != nil {
 				return nil, err
 			}
+			pt, mt := ClassifyFilePayload(p)
 			return &Manifest{
-				TransferID: tid,
-				Name:       filepath.Base(p),
-				TotalSize:  info.Size(),
-				EntryCount: 1,
-				IsArchive:  false,
-				Compressed: false,
-				Resumable:  true,
-				ChunkSize:  chunkSize,
+				TransferID:  tid,
+				Name:        filepath.Base(p),
+				TotalSize:   info.Size(),
+				EntryCount:  1,
+				IsArchive:   false,
+				Compressed:  false,
+				Resumable:   true,
+				ChunkSize:   chunkSize,
+				PayloadType: pt,
+				MIMEType:    mt,
 			}, nil
 		}
 	}
@@ -98,15 +161,20 @@ func BuildManifest(paths []string, chunkSize int, compress bool) (*Manifest, err
 	if len(paths) > 1 {
 		name = fmt.Sprintf("%s_and_%d_more", name, len(paths)-1)
 	}
+	pt := PayloadBundle
+	if entryCount <= 1 {
+		pt = PayloadFile
+	}
 	return &Manifest{
-		TransferID: hex.EncodeToString(h.Sum(nil))[:16],
-		Name:       name,
-		TotalSize:  totalSize,
-		EntryCount: entryCount,
-		IsArchive:  true,
-		Compressed: compress,
-		Resumable:  false,
-		ChunkSize:  chunkSize,
+		TransferID:  hex.EncodeToString(h.Sum(nil))[:16],
+		Name:        name,
+		TotalSize:   totalSize,
+		EntryCount:  entryCount,
+		IsArchive:   true,
+		Compressed:  compress,
+		Resumable:   false,
+		ChunkSize:   chunkSize,
+		PayloadType: pt,
 	}, nil
 }
 

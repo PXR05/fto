@@ -50,6 +50,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "addtopath"; Description: "Add fto and fto-ui to PATH"; Flags: checkedonce
 Name: "desktopicon"; Description: "Create a desktop shortcut for FTO"; Flags: unchecked
 Name: "autostart"; Description: "Start fto background service at login"; Flags: unchecked
+Name: "contextmenu"; Description: "Add 'Send with FTO' to File Explorer context menu"; Flags: checkedonce
 
 [Files]
 Source: "{#BinaryPath}"; DestDir: "{app}"; DestName: "fto.exe"; Flags: ignoreversion
@@ -58,6 +59,14 @@ Source: "{#UiBinaryPath}"; DestDir: "{app}"; DestName: "fto-ui.exe"; Flags: igno
 [Icons]
 Name: "{autoprograms}\FTO"; Filename: "{app}\fto-ui.exe"
 Name: "{autodesktop}\FTO"; Filename: "{app}\fto-ui.exe"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\*\shell\SendWithFTO"; ValueType: string; ValueName: ""; ValueData: "Send with FTO"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\*\shell\SendWithFTO"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\fto-ui.exe"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\*\shell\SendWithFTO\command"; ValueType: string; ValueName: ""; ValueData: """{app}\fto-ui.exe"" --send ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\SendWithFTO"; ValueType: string; ValueName: ""; ValueData: "Send with FTO"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\SendWithFTO"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\fto-ui.exe"; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\SendWithFTO\command"; ValueType: string; ValueName: ""; ValueData: """{app}\fto-ui.exe"" --send ""%1"""; Tasks: contextmenu
 
 [Run]
 Filename: "{app}\fto.exe"; Parameters: "daemon install"; Flags: runhidden nowait; Tasks: autostart

@@ -297,3 +297,79 @@ func (s *SignalServer) handleInbox(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(buf.Bytes())
 }
+
+type TrustEvent struct {
+	Action        string   `json:"action"`
+	FromPeerID    string   `json:"from_peer_id"`
+	FromName      string   `json:"from_name,omitempty"`
+	FromPublicKey string   `json:"from_public_key,omitempty"`
+	FromAddrs     []string `json:"from_addrs,omitempty"`
+	ToPeerID      string   `json:"to_peer_id"`
+	Timestamp     int64    `json:"timestamp"`
+	Signature     string   `json:"signature"`
+}
+
+func TrustEventSignPayload(ev TrustEvent) []byte {
+	return []byte(fmt.Sprintf("fto-trust-v1|%s|%s|%s|%s|%d", ev.Action, ev.FromPeerID, ev.ToPeerID, ev.FromName, ev.Timestamp))
+}
+
+func SignTrustEvent(id *crypto.Identity, action, toPeerID, fromName string) TrustEvent {
+	ev := TrustEvent{
+		Action:        action,
+		FromPeerID:    id.PeerID(),
+		FromName:      fromName,
+		FromPublicKey: id.PublicKeyBase64(),
+		ToPeerID:      toPeerID,
+		Timestamp:     time.Now().Unix(),
+	}
+	ev.Signature = base64.RawURLEncoding.EncodeToString(id.Sign(TrustEventSignPayload(ev)))
+	return ev
+}
+
+func VerifyTrustEvent(ev TrustEvent) bool {
+	pubBytes, err := base64.RawURLEncoding.DecodeString(ev.FromPublicKey)
+	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+		return false
+	}
+	sigBytes, err := base64.RawURLEncoding.DecodeString(ev.Signature)
+	if err != nil || len(sigBytes) != ed25519.SignatureSize {
+		return false
+	}
+	return crypto.VerifySignature(ed25519.PublicKey(pubBytes), TrustEventSignPayload(ev), sigBytes)
+}
+
+func (c *HTTPSignaler) SendTrustEvent(ctx context.Context, ev TrustEvent) error {
+	return c.postJSON(ctx, c.baseURL+"/v1/trust/send", ev)
+}
+
+func (c *HTTPSignaler) PollTrustEvents(ctx context.Context, id *crypto.Identity) ([]TrustEvent, error) {
+	ts := time.Now().Unix()
+	peerID := id.PeerID()
+	sig := base64.RawURLEncoding.EncodeToString(id.Sign(InboxSignPayload(peerID, ts)))
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/trust/inbox/"+url.PathEscape(peerID), nil)
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("X-FTO-Peer-ID", peerID)
+	httpReq.Header.Set("X-FTO-Public-Key", id.PublicKeyBase64())
+	httpReq.Header.Set("X-FTO-Timestamp", strconv.FormatInt(ts, 10))
+	httpReq.Header.Set("X-FTO-Signature", sig)
+
+	resp, err := c.client.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("signaling server returned %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	var out struct {
+		Events []TrustEvent `json:"events"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxSignalBodyBytes)).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Events, nil
+}

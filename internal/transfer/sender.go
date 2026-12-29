@@ -22,8 +22,14 @@ type deadlineSetter interface {
 }
 
 type Sender struct {
-	cfg      config.Config
-	reporter Reporter
+	cfg        config.Config
+	reporter   Reporter
+	optimistic bool
+}
+
+func (s *Sender) WithOptimistic(enabled bool) *Sender {
+	s.optimistic = enabled
+	return s
 }
 
 func NewSender(cfg config.Config, reporter Reporter) *Sender {
@@ -64,8 +70,9 @@ func (s *Sender) Send(ctx context.Context, session transport.Session, token stri
 	})
 
 	if err := protocol.WriteFrame(ctrl, protocol.MsgHello, protocol.HelloPayload{
-		Token:    token,
-		Manifest: *manifest,
+		Token:      token,
+		Manifest:   *manifest,
+		Optimistic: s.optimistic,
 	}); err != nil {
 		s.report(Progress{State: StateError, Error: err, Manifest: manifest, PathType: session.PathType()})
 		return nil, fmt.Errorf("send hello: %w", err)

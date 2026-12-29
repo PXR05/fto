@@ -26,6 +26,8 @@ data class PeerItem(
     val source: String = "",
     val trusted: Boolean = false,
     val autoAccept: Boolean = false,
+    val trustTier: String = "",
+    val trustState: String = "",
     val online: Boolean = false,
     val lastSeen: String = ""
 )
@@ -38,6 +40,9 @@ data class InboxItem(
     val totalSize: Long,
     val isArchive: Boolean,
     val entryCount: Int = 1,
+    val payloadType: String = "",
+    val mimeType: String = "",
+    val inlineText: String = "",
     val receivedAt: String = ""
 )
 
@@ -55,6 +60,10 @@ data class TransferProgress(
     val pathType: String = "",
     val sha256: String = "",
     val savedPath: String = "",
+    val payloadType: String = "",
+    val mimeType: String = "",
+    val textContent: String = "",
+    val peerTrustTier: String = "",
     val error: String = ""
 ) {
     val isActive: Boolean
@@ -157,6 +166,8 @@ object FtoJson {
                     source = o.optString("source"),
                     trusted = o.optBoolean("trusted"),
                     autoAccept = o.optBoolean("auto_accept"),
+                    trustTier = o.optString("trust_tier"),
+                    trustState = o.optString("trust_state"),
                     online = o.optBoolean("online"),
                     lastSeen = o.optString("last_seen")
                 )
@@ -180,6 +191,9 @@ object FtoJson {
                     totalSize = o.optLong("total_size"),
                     isArchive = o.optBoolean("is_archive"),
                     entryCount = o.optInt("entry_count", 1),
+                    payloadType = o.optString("payload_type"),
+                    mimeType = o.optString("mime_type"),
+                    inlineText = o.optString("inline_text"),
                     receivedAt = o.optString("received_at")
                 )
             )
@@ -202,6 +216,10 @@ object FtoJson {
             pathType = o.optString("path_type"),
             sha256 = o.optString("sha256"),
             savedPath = o.optString("saved_path"),
+            payloadType = o.optString("payload_type"),
+            mimeType = o.optString("mime_type"),
+            textContent = o.optString("text_content"),
+            peerTrustTier = o.optString("peer_trust_tier"),
             error = o.optString("error")
         )
     }

@@ -15,6 +15,7 @@ const (
 	EventPeersUpdated     EventType = "peers_updated"
 	EventDaemonStatus     EventType = "daemon_status"
 	EventError            EventType = "error"
+	EventTrustRequest     EventType = "trust_request"
 )
 
 type Event struct {
@@ -37,7 +38,20 @@ type TransferProgressEvent struct {
 	PathType         string  `json:"path_type,omitempty"`
 	SHA256           string  `json:"sha256,omitempty"`
 	SavedPath        string  `json:"saved_path,omitempty"`
+	PayloadType      string  `json:"payload_type,omitempty"`
+	MIMEType         string  `json:"mime_type,omitempty"`
+	TextContent      string  `json:"text_content,omitempty"`
+	PeerTrustTier    string  `json:"peer_trust_tier,omitempty"`
 	Error            string  `json:"error,omitempty"`
+}
+
+type TrustRequestEvent struct {
+	PeerID      string `json:"peer_id"`
+	Name        string `json:"name"`
+	Fingerprint string `json:"fingerprint"`
+	PublicKey   string `json:"public_key,omitempty"`
+	Action      string `json:"action"`
+	Timestamp   int64  `json:"timestamp"`
 }
 
 type InboxUpdatedEvent struct {
@@ -176,9 +190,15 @@ func ProgressToEvent(id, direction, peerName string, p transfer.Progress) Event 
 		PathType:         p.PathType.String(),
 		SHA256:           p.SHA256,
 		SavedPath:        p.SavedPath,
+		TextContent:      p.TextContent,
 	}
 	if p.Manifest != nil {
 		ev.FileName = p.Manifest.Name
+		ev.PayloadType = string(p.Manifest.EffectivePayloadType())
+		ev.MIMEType = p.Manifest.MIMEType
+		if ev.TextContent == "" && p.Manifest.InlineText != "" {
+			ev.TextContent = p.Manifest.InlineText
+		}
 	}
 	if p.Error != nil {
 		ev.Error = p.Error.Error()

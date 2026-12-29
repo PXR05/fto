@@ -13,14 +13,15 @@ const MaxFrameSize = 1 << 20
 type MessageType string
 
 const (
-	MsgHello     MessageType = "hello"
-	MsgAccept    MessageType = "accept"
-	MsgReject    MessageType = "reject"
-	MsgResumeAck MessageType = "resume_ack"
-	MsgComplete  MessageType = "complete"
-	MsgAck       MessageType = "ack"
-	MsgCancel    MessageType = "cancel"
-	MsgError     MessageType = "error"
+	MsgHello        MessageType = "hello"
+	MsgAccept       MessageType = "accept"
+	MsgReject       MessageType = "reject"
+	MsgResumeAck    MessageType = "resume_ack"
+	MsgComplete     MessageType = "complete"
+	MsgAck          MessageType = "ack"
+	MsgCancel       MessageType = "cancel"
+	MsgError        MessageType = "error"
+	MsgTrustControl MessageType = "trust_control"
 )
 
 type Envelope struct {
@@ -36,8 +37,30 @@ func (e *Envelope) Decode(dst any) error {
 }
 
 type HelloPayload struct {
-	Token    string   `json:"token"`
-	Manifest Manifest `json:"manifest"`
+	Token      string   `json:"token"`
+	Manifest   Manifest `json:"manifest"`
+	Optimistic bool     `json:"optimistic,omitempty"`
+}
+
+const (
+	TrustActionRequest = "trust_request"
+	TrustActionAccept  = "trust_accept"
+	TrustActionDecline = "trust_decline"
+	TrustActionRevoke  = "trust_revoke"
+)
+
+type TrustControlPayload struct {
+	Action        string `json:"action"`
+	FromPeerID    string `json:"from_peer_id"`
+	FromName      string `json:"from_name,omitempty"`
+	FromPublicKey string `json:"from_public_key,omitempty"`
+	ToPeerID      string `json:"to_peer_id"`
+	Timestamp     int64  `json:"timestamp"`
+	Signature     string `json:"signature,omitempty"`
+}
+
+func TrustControlSigningBytes(p TrustControlPayload) []byte {
+	return []byte(fmt.Sprintf("fto-trust-v1|%s|%s|%s|%s|%d", p.Action, p.FromPeerID, p.ToPeerID, p.FromName, p.Timestamp))
 }
 
 type AcceptPayload struct {

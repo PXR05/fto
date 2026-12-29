@@ -1,12 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	desktopui "fto/desktop/ui"
 	"fto/internal/config"
@@ -49,6 +56,108 @@ func uiDataDir(configDir string) string {
 	return filepath.Join(configDir, "ui")
 }
 
+func parseSendArgs(args []string) []string {
+	var out []string
+	collecting := false
+	for _, a := range args {
+		if a == "--send" {
+			collecting = true
+			continue
+		}
+		if strings.HasPrefix(a, "--send=") {
+			v := strings.TrimPrefix(a, "--send=")
+			if v != "" {
+				out = append(out, v)
+			}
+			collecting = true
+			continue
+		}
+		if collecting && !strings.HasPrefix(a, "-") && a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func uiIPCFile(configDir string) string {
+	return filepath.Join(configDir, "ui-ipc.json")
+}
+
+type uiIPCInfo struct {
+	Addr string `json:"addr"`
+}
+
+func tryForwardToRunningInstance(configDir string, paths []string) bool {
+	raw, err := os.ReadFile(uiIPCFile(configDir))
+	if err != nil {
+		return false
+	}
+	var info uiIPCInfo
+	if err := json.Unmarshal(raw, &info); err != nil || info.Addr == "" {
+		return false
+	}
+	body, _ := json.Marshal(map[string][]string{"paths": paths})
+	cli := &http.Client{Timeout: 800 * time.Millisecond}
+	resp, err := cli.Post("http://"+info.Addr+"/send", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
+}
+
+func startSingleInstanceServer(configDir string, onBatch func([]string)) func() {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return func() {}
+	}
+	_ = os.MkdirAll(configDir, 0o700)
+	meta, _ := json.Marshal(uiIPCInfo{Addr: ln.Addr().String()})
+	_ = os.WriteFile(uiIPCFile(configDir), meta, 0o600)
+
+	var (
+		mu      sync.Mutex
+		pending []string
+		timer   *time.Timer
+	)
+	flush := func() {
+		mu.Lock()
+		batch := pending
+		pending = nil
+		timer = nil
+		mu.Unlock()
+		if len(batch) > 0 {
+			onBatch(batch)
+		}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/send", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var payload struct {
+			Paths []string `json:"paths"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		mu.Lock()
+		pending = append(pending, payload.Paths...)
+		if timer != nil {
+			timer.Stop()
+		}
+		timer = time.AfterFunc(300*time.Millisecond, flush)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	})
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	return func() {
+		_ = srv.Close()
+		_ = os.Remove(uiIPCFile(configDir))
+	}
+}
+
 func main() {
 	updater.CleanupOldAll()
 	desktopui.RegisterFonts()
@@ -57,6 +166,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("fto config dir: %v", err)
 	}
+
+	initialSendPaths := parseSendArgs(os.Args[1:])
+	if len(initialSendPaths) > 0 && tryForwardToRunningInstance(configDir, initialSendPaths) {
+		return
+	}
+
 	meta := channelMeta()
 	mygo.App.SetName(meta.appName)
 	mygo.App.SetPath(mygo.PathUserData, uiDataDir(configDir))
@@ -69,6 +184,21 @@ func main() {
 		log.Fatalf("fto backend init: %v", err)
 	}
 	appUI := desktopui.NewApp(backend)
+
+	var (
+		winMu   sync.Mutex
+		mainWin *mygo.Window
+	)
+	stopIPC := startSingleInstanceServer(configDir, func(paths []string) {
+		appUI.AddIncomingPaths(paths)
+		winMu.Lock()
+		w := mainWin
+		winMu.Unlock()
+		if w != nil {
+			w.Show()
+			w.Focus()
+		}
+	})
 
 	var quitting atomic.Bool
 	appUI.SetRelaunchFunc(func() {
@@ -83,6 +213,7 @@ func main() {
 
 	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
 		quitting.Store(true)
+		stopIPC()
 		rootCancel()
 		_ = backend.Close()
 	})
@@ -99,6 +230,9 @@ func main() {
 			StateKey:        meta.stateKey,
 			Content:         ui.View(appUI.View),
 		})
+		winMu.Lock()
+		mainWin = win
+		winMu.Unlock()
 		appUI.BindWindow(win)
 
 		win.OnClose(func(e *mygo.CloseEvent) {
@@ -145,6 +279,9 @@ func main() {
 		})
 
 		appUI.Start(rootCtx)
+		if len(initialSendPaths) > 0 {
+			appUI.AddIncomingPaths(initialSendPaths)
+		}
 	})
 
 	if err := mygo.App.Run(); err != nil {

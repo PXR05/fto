@@ -77,15 +77,37 @@ class SafBridge(private val context: Context) {
     fun createFileSinkProvider(): FileSinkProvider {
         return object : FileSinkProvider {
             override fun openSingleFile(name: String, size: Long): FileSinkTarget {
+                return openSingleFileTyped(name, "file", "", size)
+            }
+
+            override fun openSingleFileTyped(name: String, payloadType: String, mimeType: String, size: Long): FileSinkTarget {
                 val cleanName = sanitizeSegment(name)
+                val resolvedMime = mimeType.ifBlank { guessMimeType(cleanName) }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, cleanName)
-                        put(MediaStore.Downloads.MIME_TYPE, guessMimeType(cleanName))
-                        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/fto")
-                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    val (collectionUri, relDir, displayPrefix) = when {
+                        payloadType == "media" && resolvedMime.startsWith("image/") -> Triple(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                            "${Environment.DIRECTORY_PICTURES}/FTO",
+                            "Pictures/FTO"
+                        )
+                        payloadType == "media" && resolvedMime.startsWith("video/") -> Triple(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                            "${Environment.DIRECTORY_MOVIES}/FTO",
+                            "Movies/FTO"
+                        )
+                        else -> Triple(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            "${Environment.DIRECTORY_DOWNLOADS}/FTO",
+                            "Downloads/FTO"
+                        )
                     }
-                    val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, cleanName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val uri = context.contentResolver.insert(collectionUri, values)
                         ?: throw IllegalStateException("Failed to create MediaStore entry for $cleanName")
                     val pfd = try {
                         context.contentResolver.openFileDescriptor(uri, "w")
@@ -94,7 +116,7 @@ class SafBridge(private val context: Context) {
                         context.contentResolver.delete(uri, null, null)
                         throw t
                     }
-                    val displayPath = "Downloads/fto/$cleanName"
+                    val displayPath = "$displayPrefix/$cleanName"
                     pendingUris[displayPath] = uri
                     return FileSinkTarget().apply {
                         setFD(pfd.detachFd().toLong())
@@ -141,7 +163,7 @@ class SafBridge(private val context: Context) {
             return stagedDir.absolutePath
         }
         val folderName = sanitizeSegment(stagedDir.name)
-        val baseRelPath = "${Environment.DIRECTORY_DOWNLOADS}/fto/$folderName"
+        val baseRelPath = "${Environment.DIRECTORY_DOWNLOADS}/FTO/$folderName"
         stagedDir.walkTopDown().filter { it.isFile }.forEach { file ->
             val relParent = file.parentFile?.relativeTo(stagedDir)?.path
                 ?.replace('\\', '/')
@@ -172,7 +194,7 @@ class SafBridge(private val context: Context) {
             }
         }
         runCatching { stagedDir.deleteRecursively() }
-        return "Downloads/fto/$folderName"
+        return "Downloads/FTO/$folderName"
     }
     private fun queryFileMeta(uri: Uri): Pair<String, Long> {
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"

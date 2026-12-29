@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+MimeType=all/all;
+Actions=SendWithFTO;
+X-KDE-Priority=TopLevel
+
+[Desktop Action SendWithFTO]
+Name=Send with FTO
+Icon=fto-ui
+Exec=/usr/bin/fto-ui --send %F

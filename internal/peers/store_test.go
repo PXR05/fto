@@ -1,6 +1,7 @@
 package peers
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -119,5 +120,43 @@ func TestPairTicketBinaryRoundTrip(t *testing.T) {
 	}
 	if out.Name != in.Name || out.Fingerprint != in.Fingerprint || out.PublicKey != in.PublicKey || out.SignalURL != in.SignalURL || len(out.Addrs) != len(in.Addrs) || out.Addrs[0] != in.Addrs[0] {
 		t.Fatalf("binary round-trip mismatch: got %+v want %+v", out, in)
+	}
+}
+
+func TestTrustTierAndStateMigration(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "peers.json")
+	legacy := `[
+  {"id":"peer-a","name":"Laptop","fingerprint":"peer-a","trusted":true,"auto_accept":true},
+  {"id":"peer-b","name":"Friend","fingerprint":"peer-b","trusted":true,"auto_accept":false}
+]`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	pa, ok := st.Get("peer-a")
+	if !ok || pa.TrustTier != TierTrusted || pa.TrustState != StateMutual {
+		t.Fatalf("unexpected peer-a migration: %+v", pa)
+	}
+	pb, ok := st.Get("peer-b")
+	if !ok || pb.TrustTier != TierAsk || pb.TrustState != StateMutual {
+		t.Fatalf("unexpected peer-b migration: %+v", pb)
+	}
+	if err := st.SetTrustTier("peer-a", TierSelf); err != nil {
+		t.Fatalf("SetTrustTier: %v", err)
+	}
+	pa, _ = st.Get("peer-a")
+	if pa.TrustTier != TierSelf || !pa.AutoAccept {
+		t.Fatalf("expected TierSelf + AutoAccept: %+v", pa)
+	}
+	if err := st.SetTrustState("peer-b", StatePendingOutbound); err != nil {
+		t.Fatalf("SetTrustState: %v", err)
+	}
+	pb, _ = st.Get("peer-b")
+	if pb.TrustState != StatePendingOutbound || pb.Trusted {
+		t.Fatalf("expected pending_outbound + Trusted=false: %+v", pb)
 	}
 }

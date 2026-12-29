@@ -48,7 +48,7 @@ type Daemon struct {
 
 	udpConn  net.PacketConn
 	quicTr   *quic.Transport
-	listener *quic.Listener
+	listener *quic.EarlyListener
 	mapper   nat.PortMapper
 	natLease *nat.Lease
 
@@ -64,6 +64,9 @@ type Daemon struct {
 	fileSinkProvider func() transfer.FileSink
 	inbox            map[string]*pendingInbox
 	activeTransfers  map[string]context.CancelFunc
+	seenTransfers    map[string]time.Time
+	lastPrewarm      time.Time
+	trustMu          sync.Mutex
 	transferSeq      atomic.Uint64
 	signalConnected  atomic.Bool
 	peerStoreChanged chan struct{}
@@ -102,6 +105,7 @@ func New(configDir string, cfg config.DaemonConfig) (*Daemon, error) {
 		events:           NewEventBus(),
 		inbox:            make(map[string]*pendingInbox),
 		activeTransfers:  make(map[string]context.CancelFunc),
+		seenTransfers:    make(map[string]time.Time),
 		peerStoreChanged: make(chan struct{}, 1),
 		stopCh:           make(chan struct{}),
 	}, nil
@@ -119,12 +123,13 @@ func (d *Daemon) Start(parentCtx context.Context) error {
 	}
 	d.udpConn = udpConn
 	d.quicTr = &quic.Transport{Conn: udpConn}
-	ln, err := d.quicTr.Listen(d.identity.ServerTLSConfigAnyClient(), &quic.Config{
+	ln, err := d.quicTr.ListenEarly(d.identity.ServerTLSConfigAnyClient(), &quic.Config{
 		MaxIdleTimeout:             config.DefaultIdleTimeout,
 		KeepAlivePeriod:            10 * time.Second,
 		InitialStreamReceiveWindow: 2 << 20,
 		MaxStreamReceiveWindow:     16 << 20,
 		MaxConnectionReceiveWindow: 32 << 20,
+		Allow0RTT:                  true,
 	})
 	if err != nil {
 		_ = d.quicTr.Close()
@@ -161,6 +166,7 @@ func (d *Daemon) Start(parentCtx context.Context) error {
 
 	d.wg.Add(1)
 	go d.acceptLoop(ctx)
+	go d.retryPendingTrustRequests(ctx)
 
 	d.mu.Lock()
 	d.startSignalLoopLocked(ctx)
@@ -470,6 +476,7 @@ func (d *Daemon) Peers() []PeerView {
 
 func (d *Daemon) RefreshPeers(ctx context.Context) []PeerView {
 	d.refreshWANPeers(ctx, nil)
+	d.pollTrustEventsOnce(ctx)
 	list := d.mergedPeers()
 	d.events.Publish(Event{
 		Type: EventPeersUpdated,
@@ -479,7 +486,17 @@ func (d *Daemon) RefreshPeers(ctx context.Context) []PeerView {
 }
 
 func (d *Daemon) TrustPeer(req TrustRequest) (peers.Peer, error) {
+	d.trustMu.Lock()
+	defer d.trustMu.Unlock()
 	var p peers.Peer
+	tier := peers.TierAsk
+	if req.TrustTier != "" {
+		if parsed, ok := peers.NormalizeTrustTier(req.TrustTier); ok {
+			tier = parsed
+		}
+	} else if req.AutoAccept {
+		tier = peers.TierTrusted
+	}
 	if req.Ticket != "" {
 		t, err := peers.DecodePairTicket(req.Ticket)
 		if err != nil {
@@ -496,7 +513,9 @@ func (d *Daemon) TrustPeer(req TrustRequest) (peers.Peer, error) {
 			PublicKey:   t.PublicKey,
 			LastAddrs:   t.Addrs,
 			Trusted:     true,
-			AutoAccept:  req.AutoAccept,
+			AutoAccept:  tier == peers.TierSelf || tier == peers.TierTrusted,
+			TrustTier:   tier,
+			TrustState:  peers.StatePendingOutbound,
 			AddedAt:     time.Now().UTC(),
 		}
 	} else if req.IDOrName != "" {
@@ -523,40 +542,452 @@ func (d *Daemon) TrustPeer(req TrustRequest) (peers.Peer, error) {
 			PublicKey:   found.PublicKey,
 			LastAddrs:   found.Addrs,
 			Trusted:     true,
-			AutoAccept:  req.AutoAccept,
+			AutoAccept:  tier == peers.TierSelf || tier == peers.TierTrusted,
+			TrustTier:   tier,
+			TrustState:  peers.StatePendingOutbound,
 			AddedAt:     time.Now().UTC(),
 		}
 	} else {
 		return peers.Peer{}, errors.New("provide id_or_name or ticket")
+	}
+	action := protocol.TrustActionRequest
+	if existing, ok := d.store.Get(p.ID); ok {
+		if existing.TrustState == peers.StatePendingInbound {
+			p.TrustState = peers.StateMutual
+			action = protocol.TrustActionAccept
+		} else if existing.TrustState == peers.StateMutual {
+			p.TrustState = peers.StateMutual
+			action = ""
+		}
 	}
 	if err := d.store.Upsert(p); err != nil {
 		return peers.Peer{}, err
 	}
 	d.notifyPeerStoreChanged()
 	d.publishPeersUpdated()
+	if action != "" {
+		d.sendTrustEventAsync(p.ID, action)
+	}
 	return p, nil
 }
 
 func (d *Daemon) RemovePeer(idOrName string) error {
+	var peerID string
+	var fallbackAddrs []string
+	if existing, ok := d.store.Get(idOrName); ok {
+		peerID = existing.ID
+		fallbackAddrs = append([]string(nil), existing.LastAddrs...)
+	}
 	if err := d.store.Remove(idOrName); err != nil {
 		return err
 	}
 	d.notifyPeerStoreChanged()
 	d.publishPeersUpdated()
+	if peerID != "" {
+		d.sendTrustEventAsyncWithAddrs(peerID, protocol.TrustActionRevoke, fallbackAddrs)
+	}
 	return nil
 }
 
 func (d *Daemon) SetAutoAccept(idOrName string, enabled bool) error {
-	p, ok := d.store.Get(idOrName)
-	if !ok {
-		return fmt.Errorf("peer %q not found", idOrName)
-	}
-	p.AutoAccept = enabled
-	if err := d.store.Upsert(p); err != nil {
+	if err := d.store.SetAutoAccept(idOrName, enabled); err != nil {
 		return err
 	}
 	d.publishPeersUpdated()
 	return nil
+}
+
+func (d *Daemon) SetTrustTier(idOrName, tier string) error {
+	parsed, ok := peers.NormalizeTrustTier(tier)
+	if !ok {
+		return fmt.Errorf("invalid trust tier %q", tier)
+	}
+	if err := d.store.SetTrustTier(idOrName, parsed); err != nil {
+		return err
+	}
+	d.publishPeersUpdated()
+	return nil
+}
+
+func (d *Daemon) RespondTrustRequest(peerID string, accept bool) error {
+	d.trustMu.Lock()
+	defer d.trustMu.Unlock()
+	p, ok := d.store.Get(peerID)
+	if !ok {
+		return fmt.Errorf("peer %q not found", peerID)
+	}
+	if accept {
+		p.Trusted = true
+		p.TrustState = peers.StateMutual
+		if p.TrustTier == "" {
+			p.TrustTier = peers.TierAsk
+		}
+		if err := d.store.Upsert(p); err != nil {
+			return err
+		}
+		d.notifyPeerStoreChanged()
+		d.publishPeersUpdated()
+		d.sendTrustEventAsync(p.ID, protocol.TrustActionAccept)
+		return nil
+	}
+	fallbackAddrs := append([]string(nil), p.LastAddrs...)
+	if err := d.store.Remove(p.ID); err != nil {
+		return err
+	}
+	d.notifyPeerStoreChanged()
+	d.publishPeersUpdated()
+	d.sendTrustEventAsyncWithAddrs(p.ID, protocol.TrustActionDecline, fallbackAddrs)
+	return nil
+}
+
+func (d *Daemon) sendTrustEventAsync(toPeerID, action string) {
+	d.sendTrustEventAsyncWithAddrs(toPeerID, action, nil)
+}
+
+func (d *Daemon) sendTrustEventAsyncWithAddrs(toPeerID, action string, extraAddrs []string) {
+	if toPeerID == "" || action == "" {
+		return
+	}
+	ev := signaling.SignTrustEvent(d.identity, action, toPeerID, d.cfg.DeviceName)
+	ev.FromAddrs = d.listenAddrs()
+	var addrs []string
+	for _, pv := range d.mergedPeers() {
+		if pv.ID == toPeerID {
+			addrs = mergeStrings(pv.Addrs, extraAddrs)
+			break
+		}
+	}
+	if len(addrs) == 0 && len(extraAddrs) > 0 {
+		addrs = mergeStrings(extraAddrs, nil)
+	}
+	sigURL := d.cfg.SignalURL
+	if len(addrs) > 0 {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = d.sendTrustEventDirect(ctx, toPeerID, addrs, ev)
+		}()
+	}
+	if sigURL != "" {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			sig := signaling.NewHTTPSignaler(sigURL)
+			defer sig.Close()
+			_ = sig.SendTrustEvent(ctx, ev)
+		}()
+	}
+}
+
+func (d *Daemon) sendTrustEventDirect(ctx context.Context, toPeerID string, addrs []string, ev signaling.TrustEvent) error {
+	expectedFP, err := crypto.DecodeFingerprint(toPeerID)
+	if err != nil {
+		return err
+	}
+	tlsCfg, err := d.identity.ClientTrustTLSConfig(expectedFP)
+	if err != nil {
+		return err
+	}
+	validAddrs := make([]string, 0, len(addrs))
+	for _, addr := range addrs {
+		if addr != "" {
+			validAddrs = append(validAddrs, addr)
+		}
+	}
+	if len(validAddrs) == 0 {
+		return errors.New("no valid peer addresses")
+	}
+
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type dialResult struct {
+		err error
+	}
+	ch := make(chan dialResult, len(validAddrs))
+	var won atomic.Bool
+
+	for _, addr := range validAddrs {
+		addr := addr
+		go func() {
+			qcfg := &quic.Config{HandshakeIdleTimeout: 3 * time.Second}
+			conn, err := quic.DialAddr(raceCtx, addr, tlsCfg, qcfg)
+			if err != nil {
+				ch <- dialResult{err: err}
+				return
+			}
+			defer conn.CloseWithError(0, "done")
+			if won.Load() {
+				ch <- dialResult{err: context.Canceled}
+				return
+			}
+			stream, err := conn.OpenStreamSync(raceCtx)
+			if err != nil {
+				ch <- dialResult{err: err}
+				return
+			}
+			defer stream.Close()
+			if won.Load() {
+				ch <- dialResult{err: context.Canceled}
+				return
+			}
+			err = protocol.WriteFrame(stream, protocol.MsgTrustControl, ev)
+			if err != nil {
+				ch <- dialResult{err: err}
+				return
+			}
+			if !won.CompareAndSwap(false, true) {
+				ch <- dialResult{err: context.Canceled}
+				return
+			}
+			if reply, rerr := protocol.ReadFrame(stream); rerr == nil && reply != nil && reply.Type == protocol.MsgTrustControl {
+				var rev signaling.TrustEvent
+				if reply.Decode(&rev) == nil && rev.FromPeerID == toPeerID {
+					d.handleTrustEvent(rev)
+				}
+			}
+			ch <- dialResult{err: nil}
+		}()
+	}
+
+	var lastErr error
+	for range validAddrs {
+		select {
+		case <-ctx.Done():
+			if lastErr != nil {
+				return lastErr
+			}
+			return ctx.Err()
+		case r := <-ch:
+			if r.err == nil {
+				cancel()
+				return nil
+			}
+			if !errors.Is(r.err, context.Canceled) || lastErr == nil {
+				lastErr = r.err
+			}
+		}
+	}
+	return lastErr
+}
+
+func prioritizeRemoteAddr(addrs []string, remoteAddr net.Addr) []string {
+	if remoteAddr == nil || len(addrs) <= 1 {
+		return addrs
+	}
+	remoteHost, _, err := net.SplitHostPort(remoteAddr.String())
+	if err != nil || remoteHost == "" {
+		return addrs
+	}
+	remoteIP := net.ParseIP(remoteHost)
+	if remoteIP == nil {
+		return addrs
+	}
+	var matching, rest []string
+	for _, a := range addrs {
+		h, _, err := net.SplitHostPort(a)
+		if err == nil {
+			if ip := net.ParseIP(h); ip != nil && ip.Equal(remoteIP) {
+				matching = append(matching, a)
+				continue
+			}
+		}
+		rest = append(rest, a)
+	}
+	if len(matching) == 0 {
+		return addrs
+	}
+	return append(matching, rest...)
+}
+
+func (d *Daemon) handleIncomingTrustConn(ctx context.Context, conn *quic.Conn, peerFP string) {
+	defer conn.CloseWithError(0, "done")
+	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	stream, err := conn.AcceptStream(tctx)
+	if err != nil {
+		return
+	}
+	defer stream.Close()
+	env, err := protocol.ReadFrame(stream)
+	if err != nil || env.Type != protocol.MsgTrustControl {
+		return
+	}
+	var ev signaling.TrustEvent
+	if err := env.Decode(&ev); err != nil {
+		return
+	}
+	if ev.FromPeerID != peerFP {
+		return
+	}
+	ev.FromAddrs = prioritizeRemoteAddr(ev.FromAddrs, conn.RemoteAddr())
+	d.handleTrustEvent(ev)
+	if ev.Action == protocol.TrustActionRequest {
+		if p, ok := d.store.Get(peerFP); ok && p.TrustState == peers.StateMutual {
+			ackEv := signaling.SignTrustEvent(d.identity, protocol.TrustActionAccept, peerFP, d.cfg.DeviceName)
+			ackEv.FromAddrs = d.listenAddrs()
+			_ = protocol.WriteFrame(stream, protocol.MsgTrustControl, ackEv)
+			return
+		}
+	}
+	_ = protocol.WriteFrame(stream, protocol.MsgAck, struct{}{})
+}
+
+func (d *Daemon) retryPendingTrustRequests(ctx context.Context) {
+	ticker := time.NewTicker(4 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			for _, pv := range d.mergedPeers() {
+				if pv.TrustState == string(peers.StatePendingOutbound) && pv.Online && len(pv.Addrs) > 0 {
+					d.sendTrustEventAsync(pv.ID, protocol.TrustActionRequest)
+				}
+			}
+		}
+	}
+}
+
+func (d *Daemon) pollTrustEventsOnce(ctx context.Context) {
+	if d.cfg.SignalURL == "" {
+		return
+	}
+	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	sig := signaling.NewHTTPSignaler(d.cfg.SignalURL)
+	defer sig.Close()
+	events, err := sig.PollTrustEvents(pctx, d.identity)
+	if err != nil {
+		return
+	}
+	for _, ev := range events {
+		d.handleTrustEvent(ev)
+	}
+}
+
+func (d *Daemon) handleTrustEvent(ev signaling.TrustEvent) {
+	d.trustMu.Lock()
+	defer d.trustMu.Unlock()
+	if !signaling.VerifyTrustEvent(ev) {
+		return
+	}
+	if ev.ToPeerID != d.identity.PeerID() || ev.FromPeerID == d.identity.PeerID() {
+		return
+	}
+	switch ev.Action {
+	case protocol.TrustActionRequest:
+		if existing, ok := d.store.Get(ev.FromPeerID); ok {
+			if existing.Trusted || existing.TrustState == peers.StatePendingOutbound || existing.TrustState == peers.StateMutual {
+				if existing.TrustState != peers.StateMutual {
+					_ = d.store.SetTrustState(existing.ID, peers.StateMutual)
+					d.publishPeersUpdated()
+				}
+				d.sendTrustEventAsync(existing.ID, protocol.TrustActionAccept)
+				return
+			}
+			if existing.TrustState == peers.StatePendingInbound {
+				if len(ev.FromAddrs) > 0 {
+					existing.LastAddrs = mergeStrings(ev.FromAddrs, existing.LastAddrs)
+					_ = d.store.Upsert(existing)
+				}
+				return
+			}
+		}
+		name := ev.FromName
+		if name == "" {
+			name = ev.FromPeerID
+		}
+		_ = d.store.Upsert(peers.Peer{
+			ID:          ev.FromPeerID,
+			Name:        name,
+			Fingerprint: ev.FromPeerID,
+			PublicKey:   ev.FromPublicKey,
+			LastAddrs:   ev.FromAddrs,
+			Trusted:     false,
+			TrustTier:   peers.TierAsk,
+			TrustState:  peers.StatePendingInbound,
+			AddedAt:     time.Now().UTC(),
+		})
+		d.notifyPeerStoreChanged()
+		d.publishPeersUpdated()
+		d.events.Publish(Event{
+			Type: EventTrustRequest,
+			Data: TrustRequestEvent{
+				PeerID:      ev.FromPeerID,
+				Name:        name,
+				Fingerprint: ev.FromPeerID,
+				PublicKey:   ev.FromPublicKey,
+				Action:      ev.Action,
+				Timestamp:   ev.Timestamp,
+			},
+		})
+	case protocol.TrustActionAccept:
+		if existing, ok := d.store.Get(ev.FromPeerID); ok {
+			if existing.TrustState != peers.StateMutual {
+				_ = d.store.SetTrustState(existing.ID, peers.StateMutual)
+				d.publishPeersUpdated()
+			}
+		}
+	case protocol.TrustActionDecline:
+		if existing, ok := d.store.Get(ev.FromPeerID); ok && existing.TrustState == peers.StatePendingOutbound {
+			_ = d.store.Remove(existing.ID)
+			d.notifyPeerStoreChanged()
+			d.publishPeersUpdated()
+		}
+	case protocol.TrustActionRevoke:
+		if _, ok := d.store.Get(ev.FromPeerID); ok {
+			_ = d.store.Remove(ev.FromPeerID)
+			d.notifyPeerStoreChanged()
+			d.publishPeersUpdated()
+		}
+	}
+}
+
+func (d *Daemon) Prewarm(ctx context.Context) {
+	d.mu.Lock()
+	if time.Since(d.lastPrewarm) < 5*time.Second {
+		d.mu.Unlock()
+		return
+	}
+	d.lastPrewarm = time.Now()
+	d.mu.Unlock()
+
+	go func() {
+		pctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		d.refreshWANPeers(pctx, nil)
+		probed := 0
+		for _, pv := range d.mergedPeers() {
+			if probed >= 3 {
+				break
+			}
+			if !pv.Online || !pv.Trusted || len(pv.Addrs) == 0 {
+				continue
+			}
+			if pv.TrustTier != string(peers.TierSelf) && pv.TrustTier != string(peers.TierTrusted) {
+				continue
+			}
+			peerFP, err := crypto.DecodeFingerprint(pv.Fingerprint)
+			if err != nil {
+				continue
+			}
+			cliTLS, err := d.identity.ClientTLSConfig(peerFP)
+			if err != nil {
+				continue
+			}
+			probed++
+			addrs := pv.Addrs
+			go func() {
+				dctx, dcancel := context.WithTimeout(pctx, 1500*time.Millisecond)
+				defer dcancel()
+				if sess, err := d.dialDirectRace(dctx, addrs, cliTLS, false); err == nil && sess != nil {
+					_ = sess.Close()
+				}
+			}()
+		}
+	}()
 }
 
 func (d *Daemon) PairTicket() (string, error) {
@@ -615,14 +1046,19 @@ func (d *Daemon) publishStatus() {
 	})
 }
 
-func (d *Daemon) startProgressForwarder(transferID, direction, peerName string) (transfer.Reporter, func()) {
+func (d *Daemon) startProgressForwarder(transferID, direction, peerName string, peerTrustTier peers.TrustTier) (transfer.Reporter, func()) {
 	ch := make(chan transfer.Progress, 32)
 	rep := transfer.NewChannelReporter(ch)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for p := range ch {
-			d.events.Publish(ProgressToEvent(transferID, direction, peerName, p))
+			ev := ProgressToEvent(transferID, direction, peerName, p)
+			if tp, ok := ev.Data.(TransferProgressEvent); ok && peerTrustTier != "" {
+				tp.PeerTrustTier = string(peerTrustTier)
+				ev.Data = tp
+			}
+			d.events.Publish(ev)
 		}
 	}()
 	stop := func() {
@@ -718,16 +1154,34 @@ func (d *Daemon) acceptLoop(ctx context.Context) {
 }
 
 func (d *Daemon) handleIncomingConn(ctx context.Context, conn *quic.Conn) {
+	select {
+	case <-conn.HandshakeComplete():
+	case <-ctx.Done():
+		_ = conn.CloseWithError(1, "canceled")
+		return
+	case <-conn.Context().Done():
+		return
+	}
 	certs := conn.ConnectionState().TLS.PeerCertificates
 	if len(certs) == 0 {
 		_ = conn.CloseWithError(1, "missing peer certificate")
 		return
 	}
 	peerFP := crypto.CertFingerprintBase64(certs[0].Raw)
+	if conn.ConnectionState().TLS.NegotiatedProtocol == crypto.ALPNTrustControl {
+		d.handleIncomingTrustConn(ctx, conn, peerFP)
+		return
+	}
 	peer, ok := d.store.GetByFingerprint(peerFP)
-	if !ok || !peer.Trusted {
+	if !ok || (!peer.Trusted && peer.TrustState != peers.StatePendingOutbound) {
 		_ = conn.CloseWithError(2, "untrusted peer")
 		return
+	}
+	if peer.TrustState == peers.StatePendingOutbound {
+		_ = d.store.SetTrustState(peer.ID, peers.StateMutual)
+		peer.TrustState = peers.StateMutual
+		peer.Trusted = true
+		d.publishPeersUpdated()
 	}
 	remoteAddr := conn.RemoteAddr().String()
 	_ = d.store.UpdateLastSeen(peer.ID, []string{remoteAddr}, time.Now().UTC())
@@ -752,6 +1206,25 @@ func (d *Daemon) transferConfig(compress bool) config.Config {
 	return tcfg
 }
 
+func (d *Daemon) recordTransferID(id string) bool {
+	if id == "" {
+		return true
+	}
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for k, ts := range d.seenTransfers {
+		if now.Sub(ts) > 5*time.Minute {
+			delete(d.seenTransfers, k)
+		}
+	}
+	if ts, exists := d.seenTransfers[id]; exists && now.Sub(ts) <= 5*time.Minute {
+		return false
+	}
+	d.seenTransfers[id] = now
+	return true
+}
+
 func (d *Daemon) receiveFromPeer(ctx context.Context, peer peers.Peer, sess transport.Session, expectedToken string) {
 	tcfg := d.transferConfig(false)
 	transferID := d.NextTransferID("rx")
@@ -762,24 +1235,31 @@ func (d *Daemon) receiveFromPeer(ctx context.Context, peer peers.Peer, sess tran
 		txCancel()
 	}()
 
-	rep, stopRep := d.startProgressForwarder(transferID, "receive", peer.Name)
+	tier := peer.EffectiveTrustTier()
+	rep, stopRep := d.startProgressForwarder(transferID, "receive", peer.Name, tier)
 	defer stopRep()
 
 	approve := func(actx context.Context, m protocol.Manifest, _ string, _ transport.PathType, _ int64) (string, bool, error) {
-		if peer.AutoAccept || d.cfg.Policy == config.PolicyTrusted {
+		if !d.recordTransferID(m.TransferID) {
+			return "", false, nil
+		}
+		if tier == peers.TierSelf || tier == peers.TierTrusted || d.cfg.Policy == config.PolicyTrusted {
 			return filepath.Join(d.cfg.OutputDir, sanitizeDirName(peer.Name)), true, nil
 		}
 		reqID := fmt.Sprintf("in-%d", time.Now().UnixNano())
 		p := &pendingInbox{
 			item: InboxItem{
-				ID:         reqID,
-				PeerID:     peer.ID,
-				PeerName:   peer.Name,
-				Name:       m.Name,
-				TotalSize:  m.TotalSize,
-				IsArchive:  m.IsArchive,
-				EntryCount: m.EntryCount,
-				ReceivedAt: time.Now().UTC(),
+				ID:          reqID,
+				PeerID:      peer.ID,
+				PeerName:    peer.Name,
+				Name:        m.Name,
+				TotalSize:   m.TotalSize,
+				IsArchive:   m.IsArchive,
+				EntryCount:  m.EntryCount,
+				PayloadType: string(m.EffectivePayloadType()),
+				MIMEType:    m.MIMEType,
+				InlineText:  m.InlineText,
+				ReceivedAt:  time.Now().UTC(),
 			},
 			decisionCh: make(chan inboxDecision, 1),
 		}
@@ -809,7 +1289,7 @@ func (d *Daemon) receiveFromPeer(ctx context.Context, peer peers.Peer, sess tran
 		}
 	}
 
-	_, _ = transfer.NewReceiver(tcfg, approve, rep).WithFileSink(d.FileSink()).Receive(txCtx, sess, expectedToken)
+	_, _ = transfer.NewReceiver(tcfg, approve, rep).WithFileSink(d.FileSink()).WithAllowOptimistic(tier == peers.TierSelf).Receive(txCtx, sess, expectedToken)
 }
 
 func (d *Daemon) notifyPeerStoreChanged() {
@@ -864,8 +1344,11 @@ func (d *Daemon) signalPeerLoop(ctx context.Context) {
 		started := time.Now()
 		d.signalConnected.Store(true)
 		d.publishStatus()
-		err := sig.WatchPeer(wsCtx, d.identity, d.cfg.DeviceName, d.listenAddrs(), func(req signaling.ConnectRequest) {
+		go d.pollTrustEventsOnce(wsCtx)
+		err := sig.WatchPeerWithTrust(wsCtx, d.identity, d.cfg.DeviceName, d.listenAddrs(), func(req signaling.ConnectRequest) {
 			d.handleConnectRequest(ctx, req)
+		}, func(ev signaling.TrustEvent) {
+			d.handleTrustEvent(ev)
 		})
 		d.signalConnected.Store(false)
 		d.publishStatus()
@@ -923,6 +1406,14 @@ func (d *Daemon) runSignalHTTPFallback(ctx context.Context, sig *signaling.HTTPS
 		for _, req := range reqs {
 			d.handleConnectRequest(ctx, req)
 		}
+		tctx, tcancel := context.WithTimeout(ctx, 5*time.Second)
+		tevents, terr := sig.PollTrustEvents(tctx, d.identity)
+		tcancel()
+		if terr == nil {
+			for _, ev := range tevents {
+				d.handleTrustEvent(ev)
+			}
+		}
 	}
 
 	register()
@@ -955,8 +1446,14 @@ func (d *Daemon) runSignalHTTPFallback(ctx context.Context, sig *signaling.HTTPS
 
 func (d *Daemon) handleConnectRequest(ctx context.Context, req signaling.ConnectRequest) {
 	peer, ok := d.store.GetByFingerprint(req.FromPeerID)
-	if !ok || !peer.Trusted || req.Offer == nil {
+	if !ok || (!peer.Trusted && peer.TrustState != peers.StatePendingOutbound) || req.Offer == nil {
 		return
+	}
+	if peer.TrustState == peers.StatePendingOutbound {
+		_ = d.store.SetTrustState(peer.ID, peers.StateMutual)
+		peer.TrustState = peers.StateMutual
+		peer.Trusted = true
+		d.publishPeersUpdated()
 	}
 	d.wg.Add(1)
 	go func(p peers.Peer, cr signaling.ConnectRequest) {
@@ -1026,6 +1523,8 @@ func (d *Daemon) mergedPeers() []PeerView {
 			Source:      "saved",
 			Trusted:     p.Trusted,
 			AutoAccept:  p.AutoAccept,
+			TrustTier:   string(p.EffectiveTrustTier()),
+			TrustState:  string(p.EffectiveTrustState()),
 			Online:      false,
 			LastSeen:    p.LastSeen,
 		}
@@ -1080,7 +1579,7 @@ func (d *Daemon) mergedPeers() []PeerView {
 	return out
 }
 
-func (d *Daemon) connectPeer(ctx context.Context, peer peers.Peer, compress bool) (transport.Session, string, func(), error) {
+func (d *Daemon) connectPeer(ctx context.Context, peer peers.Peer, compress, allowEarly bool) (transport.Session, string, func(), error) {
 	onLAN := false
 	if d.lan != nil {
 		for _, lp := range d.lan.Peers() {
@@ -1116,7 +1615,7 @@ func (d *Daemon) connectPeer(ctx context.Context, peer peers.Peer, compress bool
 
 	if len(addrs) > 0 {
 		dialCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		sess, derr := d.dialDirectRace(dialCtx, addrs, cliTLS)
+		sess, derr := d.dialDirectRace(dialCtx, addrs, cliTLS, allowEarly)
 		cancel()
 		if derr == nil && sess != nil {
 			return sess, "", func() { _ = sess.Close() }, nil
@@ -1188,55 +1687,34 @@ func (d *Daemon) SendToPeer(ctx context.Context, req SendRequest) (*SendResponse
 	if len(req.Paths) == 0 {
 		return nil, errors.New("no files specified")
 	}
-	peer, ok := d.resolveSavedPeer(req.To)
-	if !ok {
-		return nil, fmt.Errorf("peer %q not found in saved peers (trust or add it first)", req.To)
+	return d.runPeerSend(ctx, req.To, req.Compress, func(txCtx context.Context, sess transport.Session, token string, sender *transfer.Sender) (*transfer.Result, error) {
+		return sender.Send(txCtx, sess, token, req.Paths)
+	})
+}
+
+func (d *Daemon) SendText(ctx context.Context, req SendTextRequest) (*SendResponse, error) {
+	if strings.TrimSpace(req.Text) == "" {
+		return nil, errors.New("text payload is empty")
 	}
-
-	transferID := d.NextTransferID("tx")
-	txCtx, txCancel := context.WithCancel(ctx)
-	d.RegisterTransfer(transferID, txCancel)
-	defer func() {
-		d.UnregisterTransfer(transferID)
-		txCancel()
-	}()
-
-	rep, stopRep := d.startProgressForwarder(transferID, "send", peer.Name)
-	defer stopRep()
-
-	rep.Report(transfer.Progress{State: transfer.StatePreparing})
-	sess, token, cleanup, err := d.connectPeer(txCtx, peer, req.Compress)
-	if err != nil {
-		rep.Report(transfer.Progress{State: transfer.StateError, Error: err})
-		return nil, err
-	}
-	defer cleanup()
-
-	tcfg := d.transferConfig(req.Compress)
-	res, err := transfer.NewSender(tcfg, rep).Send(txCtx, sess, token, req.Paths)
-	if err != nil {
-		var appErr *quic.ApplicationError
-		if errors.As(err, &appErr) && appErr.ErrorCode == 2 {
-			err = fmt.Errorf("%s has not trusted this device yet", peer.Name)
-			rep.Report(transfer.Progress{State: transfer.StateError, Error: err})
-			return nil, err
-		}
-		return nil, err
-	}
-	return &SendResponse{
-		TransferID: transferID,
-		PeerName:   peer.Name,
-		PathType:   res.PathType.String(),
-		BytesSent:  res.BytesTransferred,
-		SHA256:     res.SHA256,
-		DurationMs: res.Duration.Milliseconds(),
-	}, nil
+	src := transfer.NewTextSource(req.Text, req.IsURL)
+	return d.SendSourcesToPeer(ctx, req.To, []transfer.FileSource{src}, false)
 }
 
 func (d *Daemon) SendSourcesToPeer(ctx context.Context, to string, sources []transfer.FileSource, compress bool) (*SendResponse, error) {
 	if len(sources) == 0 {
 		return nil, errors.New("no sources specified")
 	}
+	return d.runPeerSend(ctx, to, compress, func(txCtx context.Context, sess transport.Session, token string, sender *transfer.Sender) (*transfer.Result, error) {
+		return sender.SendSources(txCtx, sess, token, sources)
+	})
+}
+
+func (d *Daemon) runPeerSend(
+	ctx context.Context,
+	to string,
+	compress bool,
+	sendFn func(context.Context, transport.Session, string, *transfer.Sender) (*transfer.Result, error),
+) (*SendResponse, error) {
 	peer, ok := d.resolveSavedPeer(to)
 	if !ok {
 		return nil, fmt.Errorf("peer %q not found in saved peers (trust or add it first)", to)
@@ -1250,19 +1728,30 @@ func (d *Daemon) SendSourcesToPeer(ctx context.Context, to string, sources []tra
 		txCancel()
 	}()
 
-	rep, stopRep := d.startProgressForwarder(transferID, "send", peer.Name)
+	tier := peer.EffectiveTrustTier()
+	rep, stopRep := d.startProgressForwarder(transferID, "send", peer.Name, tier)
 	defer stopRep()
 
 	rep.Report(transfer.Progress{State: transfer.StatePreparing})
-	sess, token, cleanup, err := d.connectPeer(txCtx, peer, compress)
+	sess, token, cleanup, err := d.connectPeer(txCtx, peer, compress, true)
 	if err != nil {
 		rep.Report(transfer.Progress{State: transfer.StateError, Error: err})
 		return nil, err
 	}
-	defer cleanup()
 
 	tcfg := d.transferConfig(compress)
-	res, err := transfer.NewSender(tcfg, rep).SendSources(txCtx, sess, token, sources)
+	optimistic := tier == peers.TierSelf
+	res, err := sendFn(txCtx, sess, token, transfer.NewSender(tcfg, rep).WithOptimistic(optimistic))
+	if err != nil && (errors.Is(err, transfer.ErrOptimisticRejected) || errors.Is(err, quic.Err0RTTRejected)) {
+		cleanup()
+		sess, token, cleanup, err = d.connectPeer(txCtx, peer, compress, false)
+		if err != nil {
+			rep.Report(transfer.Progress{State: transfer.StateError, Error: err})
+			return nil, err
+		}
+		res, err = sendFn(txCtx, sess, token, transfer.NewSender(tcfg, rep).WithOptimistic(false))
+	}
+	defer cleanup()
 	if err != nil {
 		var appErr *quic.ApplicationError
 		if errors.As(err, &appErr) && appErr.ErrorCode == 2 {
@@ -1282,9 +1771,12 @@ func (d *Daemon) SendSourcesToPeer(ctx context.Context, to string, sources []tra
 	}, nil
 }
 
-func (d *Daemon) dialDirectRace(ctx context.Context, addrs []string, tlsConf *tls.Config) (transport.Session, error) {
+func (d *Daemon) dialDirectRace(ctx context.Context, addrs []string, tlsConf *tls.Config, allowEarly bool) (transport.Session, error) {
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	useEarly := allowEarly && len(addrs) == 1
+	var won atomic.Bool
 
 	type res struct {
 		sess transport.Session
@@ -1294,15 +1786,30 @@ func (d *Daemon) dialDirectRace(ctx context.Context, addrs []string, tlsConf *tl
 	for _, addr := range addrs {
 		addr := addr
 		go func() {
-			conn, err := quic.DialAddr(raceCtx, addr, tlsConf, &quic.Config{
+			qcfg := &quic.Config{
 				MaxIdleTimeout:             config.DefaultIdleTimeout,
 				KeepAlivePeriod:            10 * time.Second,
 				InitialStreamReceiveWindow: 2 << 20,
 				MaxStreamReceiveWindow:     16 << 20,
 				MaxConnectionReceiveWindow: 32 << 20,
-			})
+				Allow0RTT:                  useEarly,
+			}
+			var (
+				conn *quic.Conn
+				err  error
+			)
+			if useEarly {
+				conn, err = quic.DialAddrEarly(raceCtx, addr, tlsConf, qcfg)
+			} else {
+				conn, err = quic.DialAddr(raceCtx, addr, tlsConf, qcfg)
+			}
 			if err != nil {
 				ch <- res{err: err}
+				return
+			}
+			if !won.CompareAndSwap(false, true) {
+				_ = conn.CloseWithError(0, "lost race")
+				ch <- res{err: context.Canceled}
 				return
 			}
 			ch <- res{sess: transport.NewQUICSession(conn, classifyAddr(conn.RemoteAddr()))}
@@ -1322,7 +1829,9 @@ func (d *Daemon) dialDirectRace(ctx context.Context, addrs []string, tlsConf *tl
 				cancel()
 				return r.sess, nil
 			}
-			lastErr = r.err
+			if !errors.Is(r.err, context.Canceled) || lastErr == nil {
+				lastErr = r.err
+			}
 		}
 	}
 	return nil, lastErr
@@ -1519,6 +2028,67 @@ func (d *Daemon) ipcHandler() http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("/peers/trust-tier", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req SetTrustTierRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if err := d.SetTrustTier(req.IDOrName, req.Tier); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("/peers/trust-respond", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req RespondTrustRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if err := d.RespondTrustRequest(req.PeerID, req.Accept); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("/send-text", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req SendTextRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		resp, err := d.SendText(r.Context(), req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, resp)
+	})
+
+	mux.HandleFunc("/prewarm", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		d.Prewarm(r.Context())
 		w.WriteHeader(http.StatusNoContent)
 	})
 

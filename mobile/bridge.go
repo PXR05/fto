@@ -1,4 +1,5 @@
 package mobile
+
 import (
 	"bytes"
 	"context"
@@ -6,12 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"os"
-	"strings"
-	"sync"
-	"time"
 	"fto/internal/app"
 	"fto/internal/config"
 	"fto/internal/peers"
@@ -19,11 +14,19 @@ import (
 	"fto/internal/signaling"
 	"fto/internal/transfer"
 	"fto/internal/transport"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"time"
 )
+
 const (
-	offerBinaryMagic = "fto\x00"
+	offerBinaryMagic             = "fto\x00"
 	defaultMobileBirthdaySockets = 64
 )
+
 type EventListener interface {
 	OnEvent(payloadJSON string)
 }
@@ -33,6 +36,7 @@ type FileSinkTarget struct {
 }
 type FileSinkProvider interface {
 	OpenSingleFile(name string, size int64) (*FileSinkTarget, error)
+	OpenSingleFileTyped(name, payloadType, mimeType string, size int64) (*FileSinkTarget, error)
 	CommitSingleFile(displayPath string) error
 	AbortSingleFile(displayPath string) error
 }
@@ -41,17 +45,25 @@ type fdFileSink struct {
 	mu       sync.Mutex
 	paths    map[io.WriteCloser]string
 }
+
 func newFDFileSink(provider FileSinkProvider) *fdFileSink {
 	return &fdFileSink{
 		provider: provider,
 		paths:    make(map[io.WriteCloser]string),
 	}
 }
+
+var _ transfer.TypedFileSink = (*fdFileSink)(nil)
+
 func (s *fdFileSink) OpenTemp(relPath string, size int64) (io.WriteCloser, int64, error) {
+	return s.OpenTempTyped(relPath, size, protocol.PayloadFile, "")
+}
+
+func (s *fdFileSink) OpenTempTyped(relPath string, size int64, payloadType, mimeType string) (io.WriteCloser, int64, error) {
 	if s.provider == nil {
 		return nil, 0, errors.New("file sink provider not set")
 	}
-	target, err := s.provider.OpenSingleFile(relPath, size)
+	target, err := s.provider.OpenSingleFileTyped(relPath, payloadType, mimeType, size)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -96,10 +108,12 @@ func (s *fdFileSink) Abort(_ string, tempWriter io.WriteCloser) error {
 	}
 	return nil
 }
+
 type TransferBatch struct {
 	mu      sync.Mutex
 	sources []*transfer.FDFileSource
 }
+
 func NewTransferBatch() *TransferBatch {
 	return &TransferBatch{}
 }
@@ -140,6 +154,7 @@ func (b *TransferBatch) snapshot() []transfer.FileSource {
 	}
 	return out
 }
+
 type OneOffHostHandle struct {
 	TransferID string
 	Code       string
@@ -156,6 +171,7 @@ type OneOffSendSummary struct {
 	PathType   string `json:"path_type"`
 	DurationMs int64  `json:"duration_ms"`
 }
+
 func (h *OneOffHostHandle) AwaitCompletion() (string, error) {
 	if h == nil || h.session == nil {
 		return "", errors.New("one-off session not initialized")
@@ -196,16 +212,17 @@ func (h *OneOffHostHandle) Close() error {
 	}
 	return err
 }
+
 type localInterfaceEntry struct {
 	IP        string `json:"ip"`
 	Kind      string `json:"kind"`
 	Interface string `json:"interface"`
 }
 type Engine struct {
-	configDir  string
-	stagingDir string
-	engine     *app.Engine
-	listener   EventListener
+	configDir   string
+	stagingDir  string
+	engine      *app.Engine
+	listener    EventListener
 	mu          sync.Mutex
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -213,6 +230,7 @@ type Engine struct {
 	localIPs    []signaling.DirectIP
 	started     bool
 }
+
 func NewEngine(configDir, stagingDir, configJSON string, listener EventListener) (*Engine, error) {
 	if strings.TrimSpace(configDir) == "" {
 		return nil, errors.New("configDir is required")
@@ -407,6 +425,34 @@ func (e *Engine) RemovePeer(idOrName string) error {
 func (e *Engine) SetAutoAccept(idOrName string, enabled bool) error {
 	return e.engine.SetAutoAccept(idOrName, enabled)
 }
+
+func (e *Engine) SetTrustTier(idOrName, tier string) error {
+	return e.engine.SetTrustTier(idOrName, tier)
+}
+
+func (e *Engine) RespondTrustRequest(peerID string, accept bool) error {
+	return e.engine.RespondTrustRequest(peerID, accept)
+}
+
+func (e *Engine) SendText(to, text string, isURL bool) (string, error) {
+	res, err := e.engine.SendText(e.activeContext(), app.SendTextRequest{
+		To:    to,
+		Text:  text,
+		IsURL: isURL,
+	})
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func (e *Engine) Prewarm() {
+	e.engine.Prewarm(e.activeContext())
+}
 func (e *Engine) PairTicket() (string, error) {
 	return e.engine.PairTicket()
 }
@@ -548,11 +594,13 @@ func DecodeCompactQRPayload(raw []byte) (string, error) {
 	}
 	return text, nil
 }
+
 type ScannedPayload struct {
 	Kind  string `json:"kind"`
 	Value string `json:"value"`
 	Name  string `json:"name,omitempty"`
 }
+
 func ClassifyScannedPayload(raw []byte) (string, error) {
 	decoded, err := DecodeCompactQRPayload(raw)
 	if err != nil {
