@@ -12,24 +12,31 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,11 +44,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -52,16 +61,32 @@ import dev.pxr0.fto.ui.components.FtoPrimaryButton
 import dev.pxr0.fto.ui.components.FtoProgressBar
 import dev.pxr0.fto.ui.components.FtoSecondaryButton
 import dev.pxr0.fto.ui.components.FtoTextField
+import dev.pxr0.fto.ui.components.FtoTile
 import dev.pxr0.fto.ui.components.FtoToggleRow
 import dev.pxr0.fto.ui.theme.FontMono
-import dev.pxr0.fto.ui.theme.MonoTracking
 import dev.pxr0.fto.ui.theme.FontSatoshi
 import dev.pxr0.fto.ui.theme.FtoBrandMark
 import dev.pxr0.fto.ui.theme.FtoColors
+import dev.pxr0.fto.ui.theme.FtoIcons
+import dev.pxr0.fto.ui.theme.MonoTracking
 import dev.pxr0.fto.update.ReleaseInfo
 import dev.pxr0.fto.update.UpdateState
 import java.io.File
 
+private const val DEFAULT_SIGNAL_URL = "https://signal.fto.pxr0.dev"
+private val SsidChipShape = RoundedCornerShape(8.dp)
+private val SheetOptionShape = RoundedCornerShape(12.dp)
+
+private enum class SettingsSheet { NONE, DEVICE_NAME, POLICY, SIGNAL_URL, TRUSTED_WIFI }
+
+private fun normalizePolicy(raw: String): String = if (raw == "trusted") "trusted" else "ask"
+
+private fun displaySignalUrl(raw: String): String {
+    val clean = raw.trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
+    return clean.ifEmpty { "Off" }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     signalConnected: Boolean,
@@ -82,100 +107,59 @@ fun SettingsScreen(
     onInstallUpdate: (File) -> Unit,
     onSave: (DaemonSettings) -> Unit
 ) {
-    var deviceName by remember { mutableStateOf(settings.deviceName) }
-    var policy by remember { mutableStateOf(settings.policy) }
-    var signalUrl by remember { mutableStateOf(settings.signalUrl) }
-    var discoverable by remember { mutableStateOf(settings.discoverable) }
-    var enableLan by remember { mutableStateOf(settings.enableLan) }
-    var newSsid by remember { mutableStateOf("") }
-
-    LaunchedEffect(settings) {
-        deviceName = settings.deviceName
-        policy = settings.policy
-        signalUrl = settings.signalUrl
-        discoverable = settings.discoverable
-        enableLan = settings.enableLan
-    }
+    var activeSheet by remember { mutableStateOf(SettingsSheet.NONE) }
+    val policy = normalizePolicy(settings.policy)
 
     val density = LocalDensity.current
     val imeBottom = with(density) { WindowInsets.ime.getBottom(this).toDp() }
     val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
-    val bottomInset = maxOf(navBottom + 92.dp, imeBottom + 12.dp)
+    val bottomInset = maxOf(navBottom + 76.dp, imeBottom + 12.dp)
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(bottom = bottomInset)
+            .padding(bottom = bottomInset),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp)
-        ) {
+        item(key = "header", contentType = "header") {
             Text(
-                text = "Device",
+                text = "Settings",
                 fontFamily = FontSatoshi,
                 fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
+                fontSize = 24.sp,
+                letterSpacing = (-0.5).sp,
                 color = FtoColors.Ink
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            FtoTextField(
-                value = deviceName,
-                onValueChange = { deviceName = it },
-                placeholder = "Device name"
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = "Accept policy",
-                fontFamily = FontSatoshi,
-                fontWeight = FontWeight.Medium,
-                fontSize = 13.sp,
-                color = FtoColors.Muted
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf("ask" to "Ask", "trusted" to "Trusted", "manual" to "Manual").forEach { (key, label) ->
-                    val active = policy == key
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (active) FtoColors.LineStrong else FtoColors.Surface)
-                            .border(
-                                1.dp,
-                                if (active) FtoColors.Muted else FtoColors.Line,
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable { policy = key }
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            fontFamily = FontSatoshi,
-                            fontSize = 14.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) FtoColors.Ink else FtoColors.Muted
-                        )
-                    }
-                }
+        }
+
+        item(key = "device", contentType = "section") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SectionTitle("Device")
+                Spacer(modifier = Modifier.height(6.dp))
+                SettingsValueRow(
+                    label = "Device name",
+                    value = settings.deviceName.ifBlank { "Unnamed" },
+                    onClick = { activeSheet = SettingsSheet.DEVICE_NAME }
+                )
+                SettingsValueRow(
+                    label = "Incoming transfers",
+                    value = if (policy == "trusted") "Trusted" else "Ask",
+                    onClick = { activeSheet = SettingsSheet.POLICY }
+                )
             }
+        }
 
-            Spacer(modifier = Modifier.height(24.dp))
+        item(key = "divider_network", contentType = "divider") {
             FtoDivider()
-            Spacer(modifier = Modifier.height(20.dp))
+        }
 
-            val canRetrySignal = !signalConnected && signalUrl.isNotBlank() && hasSavedPeers
+        item(key = "network", contentType = "section") {
+            val canRetrySignal = !signalConnected && settings.signalUrl.isNotBlank() && hasSavedPeers
             val signalStatusText = when {
                 signalConnected -> "Connected"
-                signalUrl.isBlank() -> "Off"
-                !hasSavedPeers -> "Idle · no saved peers"
+                settings.signalUrl.isBlank() -> "Off"
+                !hasSavedPeers -> "Idle"
                 else -> "Offline · Retry"
             }
             val signalColor by animateColorAsState(
@@ -187,163 +171,101 @@ fun SettingsScreen(
                 animationSpec = tween(220),
                 label = "signalColor"
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Network",
-                    fontFamily = FontSatoshi,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    color = FtoColors.Ink
-                )
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = canRetrySignal) { onRetrySignal() }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(signalColor)
-                    )
-                    Text(
-                        text = signalStatusText,
-                        fontFamily = FontMono,
-                        fontSize = 11.sp,
-                        color = if (canRetrySignal) FtoColors.Accent else FtoColors.Muted
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            FtoTextField(
-                value = signalUrl,
-                onValueChange = { signalUrl = it },
-                placeholder = "https://signal.fto.pxr0.dev",
-                mono = true
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            FtoToggleRow("LAN discovery", enableLan) { enableLan = it }
-            FtoToggleRow("Discoverable", discoverable) { discoverable = it }
 
-            Spacer(modifier = Modifier.height(24.dp))
-            FtoDivider()
-            Spacer(modifier = Modifier.height(20.dp))
-
-            Text(
-                text = "Background reachability",
-                fontFamily = FontSatoshi,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = FtoColors.Ink
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            FtoToggleRow("Background listener", backgroundListenerEnabled, onSetBackgroundListener)
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Push wake-up",
-                    fontFamily = FontSatoshi,
-                    fontSize = 14.sp,
-                    color = FtoColors.Muted
-                )
-                Text(
-                    text = pushStatus,
-                    fontFamily = FontMono,
-                    fontSize = 11.sp,
-                    color = FtoColors.Dim
-                )
-            }
-            if (backgroundListenerEnabled) {
-                Spacer(modifier = Modifier.height(10.dp))
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        FtoTextField(
-                            value = newSsid,
-                            onValueChange = { newSsid = it },
-                            placeholder = "Trusted Wi-Fi SSID"
-                        )
-                    }
-                    FtoSecondaryButton(
-                        text = "Add",
-                        onClick = {
-                            if (newSsid.isNotBlank()) {
-                                onAddTrustedSsid(newSsid)
-                                newSsid = ""
-                            }
-                        },
-                        height = 44.dp
-                    )
-                }
-                trustedSsids.forEach { ssid ->
-                    Spacer(modifier = Modifier.height(6.dp))
+                    SectionTitle("Network")
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = canRetrySignal) { onRetrySignal() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = ssid,
-                            fontFamily = FontMono,
-                            fontSize = 12.sp,
-                            color = FtoColors.Ink
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(signalColor)
                         )
-                        FtoSecondaryButton(
-                            text = "Remove",
-                            onClick = { onRemoveTrustedSsid(ssid) },
-                            height = 32.dp
+                        Text(
+                            text = signalStatusText,
+                            fontFamily = FontMono,
+                            fontSize = 11.sp,
+                            color = if (canRetrySignal) FtoColors.Accent else FtoColors.Muted,
+                            maxLines = 1
                         )
                     }
                 }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-            FtoDivider()
-            Spacer(modifier = Modifier.height(20.dp))
-
-            Text(
-                text = "Offline proximity",
-                fontFamily = FontSatoshi,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = FtoColors.Ink
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            FtoToggleRow("Offline proximity (BLE & Wi-Fi Direct)", offlineProximityEnabled, onSetOfflineProximity)
-
-            Spacer(modifier = Modifier.height(24.dp))
-            FtoDivider()
-            Spacer(modifier = Modifier.height(20.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+                Spacer(modifier = Modifier.height(6.dp))
+                SettingsValueRow(
+                    label = "Signal server",
+                    value = displaySignalUrl(settings.signalUrl),
+                    monoValue = true,
+                    onClick = { activeSheet = SettingsSheet.SIGNAL_URL }
+                )
+                FtoToggleRow("LAN discovery", settings.enableLan) {
+                    onSave(settings.copy(enableLan = it))
+                }
+                FtoToggleRow("Discoverable", settings.discoverable) {
+                    onSave(settings.copy(discoverable = it))
+                }
+                FtoToggleRow("Offline proximity (BLE & Wi-Fi Direct)", offlineProximityEnabled, onSetOfflineProximity)
+                FtoToggleRow("Background listener", backgroundListenerEnabled, onSetBackgroundListener)
+                if (backgroundListenerEnabled) {
+                    SettingsValueRow(
+                        label = "Trusted Wi-Fi",
+                        value = if (trustedSsids.isEmpty()) "Any network" else "${trustedSsids.size} saved",
+                        monoValue = true,
+                        onClick = { activeSheet = SettingsSheet.TRUSTED_WIFI }
+                    )
+                }
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 44.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FtoBrandMark(size = 36.dp)
-                    Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                    Text(
+                        text = "Push wake-up",
+                        fontFamily = FontSatoshi,
+                        fontSize = 15.sp,
+                        color = FtoColors.Muted
+                    )
+                    Text(
+                        text = pushStatus,
+                        fontFamily = FontMono,
+                        fontSize = 11.sp,
+                        color = FtoColors.Dim,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        item(key = "divider_about", contentType = "divider") {
+            FtoDivider()
+        }
+
+        item(key = "about", contentType = "card") {
+            FtoTile(padding = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FtoBrandMark(size = 36.dp)
+                        Column {
                             Text(
                                 text = "FTO",
                                 fontFamily = FontSatoshi,
@@ -353,9 +275,24 @@ fun SettingsScreen(
                                 style = LocalTextStyle.current.merge(
                                     TextStyle(
                                         lineHeight = 1.em,
-                                        platformStyle = PlatformTextStyle(
-                                            includeFontPadding = false
-                                        ),
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                        lineHeightStyle = LineHeightStyle(
+                                            alignment = LineHeightStyle.Alignment.Center,
+                                            trim = LineHeightStyle.Trim.Both
+                                        )
+                                    )
+                                )
+                            )
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                fontFamily = FontMono,
+                                fontSize = 11.sp,
+                                letterSpacing = MonoTracking,
+                                color = FtoColors.Dim,
+                                style = LocalTextStyle.current.merge(
+                                    TextStyle(
+                                        lineHeight = 1.em,
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false),
                                         lineHeightStyle = LineHeightStyle(
                                             alignment = LineHeightStyle.Alignment.Center,
                                             trim = LineHeightStyle.Trim.Both
@@ -364,119 +301,455 @@ fun SettingsScreen(
                                 )
                             )
                         }
+                    }
+
+                    AnimatedContent(
+                        targetState = updateState,
+                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                        label = "updateState"
+                    ) { state ->
+                        when (state) {
+                            is UpdateState.Idle,
+                            is UpdateState.UpToDate -> FtoSecondaryButton(
+                                text = "Check update",
+                                onClick = onCheckUpdate,
+                                height = 40.dp
+                            )
+                            is UpdateState.Checking -> FtoSecondaryButton(
+                                text = "Checking...",
+                                onClick = {},
+                                enabled = false,
+                                height = 40.dp
+                            )
+                            is UpdateState.Available -> FtoSecondaryButton(
+                                text = "Update v${state.release.version}",
+                                onClick = { onDownloadUpdate(state.release) },
+                                height = 40.dp
+                            )
+                            is UpdateState.Downloading -> FtoSecondaryButton(
+                                text = "${(state.progress * 100).toInt()}%",
+                                onClick = {},
+                                enabled = false,
+                                height = 40.dp
+                            )
+                            is UpdateState.ReadyToInstall -> FtoSecondaryButton(
+                                text = "Install",
+                                onClick = { onInstallUpdate(state.apkFile) },
+                                height = 40.dp
+                            )
+                            is UpdateState.Error -> FtoSecondaryButton(
+                                text = "Retry",
+                                onClick = onCheckUpdate,
+                                height = 40.dp
+                            )
+                        }
+                    }
+                }
+
+                when (updateState) {
+                    is UpdateState.Downloading -> {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        FtoProgressBar(progress = updateState.progress)
+                    }
+                    is UpdateState.UpToDate -> {
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "v${BuildConfig.VERSION_NAME}",
+                            text = "Up to date",
                             fontFamily = FontMono,
                             fontSize = 11.sp,
                             letterSpacing = MonoTracking,
-                            color = FtoColors.Dim,
-                            style = LocalTextStyle.current.merge(
-                                TextStyle(
-                                    lineHeight = 1.em,
-                                    platformStyle = PlatformTextStyle(
-                                        includeFontPadding = false
-                                    ),
-                                    lineHeightStyle = LineHeightStyle(
-                                        alignment = LineHeightStyle.Alignment.Center,
-                                        trim = LineHeightStyle.Trim.Both
-                                    )
-                                )
-                            )
+                            color = FtoColors.Good
                         )
                     }
-                }
-
-                AnimatedContent(
-                    targetState = updateState,
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
-                    label = "updateState"
-                ) { state ->
-                    when (state) {
-                        is UpdateState.Idle -> FtoSecondaryButton(
-                            text = "Check update",
-                            onClick = onCheckUpdate,
-                            height = 40.dp
-                        )
-                        is UpdateState.Checking -> FtoSecondaryButton(
-                            text = "Checking...",
-                            onClick = {},
-                            enabled = false,
-                            height = 40.dp
-                        )
-                        is UpdateState.UpToDate -> FtoSecondaryButton(
-                            text = "Check update",
-                            onClick = onCheckUpdate,
-                            height = 40.dp
-                        )
-                        is UpdateState.Available -> FtoSecondaryButton(
-                            text = "Update v${state.release.version}",
-                            onClick = { onDownloadUpdate(state.release) },
-                            height = 40.dp
-                        )
-                        is UpdateState.Downloading -> FtoSecondaryButton(
-                            text = "${(state.progress * 100).toInt()}%",
-                            onClick = {},
-                            enabled = false,
-                            height = 40.dp
-                        )
-                        is UpdateState.ReadyToInstall -> FtoSecondaryButton(
-                            text = "Install",
-                            onClick = { onInstallUpdate(state.apkFile) },
-                            height = 40.dp
-                        )
-                        is UpdateState.Error -> FtoSecondaryButton(
-                            text = "Retry",
-                            onClick = onCheckUpdate,
-                            height = 40.dp
+                    is UpdateState.Error -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = updateState.message,
+                            fontFamily = FontMono,
+                            fontSize = 11.sp,
+                            letterSpacing = MonoTracking,
+                            color = FtoColors.Danger
                         )
                     }
+                    else -> Unit
                 }
-            }
-
-            if (updateState is UpdateState.Downloading) {
-                Spacer(modifier = Modifier.height(12.dp))
-                FtoProgressBar(progress = updateState.progress)
-            } else if (updateState is UpdateState.UpToDate) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Up to date",
-                    fontFamily = FontMono,
-                    fontSize = 11.sp,
-                    letterSpacing = MonoTracking,
-                    color = FtoColors.Good
-                )
-            } else if (updateState is UpdateState.Error) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = updateState.message,
-                    fontFamily = FontMono,
-                    fontSize = 11.sp,
-                    letterSpacing = MonoTracking,
-                    color = FtoColors.Danger
-                )
             }
         }
+    }
 
-        Box(
+    when (activeSheet) {
+        SettingsSheet.DEVICE_NAME -> {
+            DeviceNameSheet(
+                initialName = settings.deviceName,
+                onSave = { name ->
+                    val trimmed = name.trim()
+                    if (trimmed.isNotEmpty() && trimmed != settings.deviceName) {
+                        onSave(settings.copy(deviceName = trimmed))
+                    }
+                    activeSheet = SettingsSheet.NONE
+                },
+                onDismiss = { activeSheet = SettingsSheet.NONE }
+            )
+        }
+        SettingsSheet.POLICY -> {
+            PolicySheet(
+                selectedPolicy = policy,
+                onSelect = { next ->
+                    if (next != policy) {
+                        onSave(settings.copy(policy = next))
+                    }
+                    activeSheet = SettingsSheet.NONE
+                },
+                onDismiss = { activeSheet = SettingsSheet.NONE }
+            )
+        }
+        SettingsSheet.SIGNAL_URL -> {
+            SignalUrlSheet(
+                initialUrl = settings.signalUrl,
+                onSave = { url ->
+                    val trimmed = url.trim()
+                    if (trimmed != settings.signalUrl) {
+                        onSave(settings.copy(signalUrl = trimmed))
+                    }
+                    activeSheet = SettingsSheet.NONE
+                },
+                onDismiss = { activeSheet = SettingsSheet.NONE }
+            )
+        }
+        SettingsSheet.TRUSTED_WIFI -> {
+            TrustedWifiSheet(
+                trustedSsids = trustedSsids,
+                onAdd = onAddTrustedSsid,
+                onRemove = onRemoveTrustedSsid,
+                onDismiss = { activeSheet = SettingsSheet.NONE }
+            )
+        }
+        SettingsSheet.NONE -> Unit
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DeviceNameSheet(
+    initialName: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var value by remember(initialName) { mutableStateOf(initialName) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = FtoColors.Surface,
+        contentColor = FtoColors.Ink
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            SectionTitle("Device name")
+            FtoTextField(
+                value = value,
+                onValueChange = { value = it },
+                placeholder = "Device name"
+            )
             FtoPrimaryButton(
                 text = "Save",
-                onClick = {
-                    onSave(
-                        settings.copy(
-                            deviceName = deviceName.trim().ifBlank { settings.deviceName },
-                            policy = policy,
-                            signalUrl = signalUrl.trim(),
-                            discoverable = discoverable,
-                            enableLan = enableLan
-                        )
-                    )
-                },
+                onClick = { onSave(value) },
+                enabled = value.trim().isNotEmpty(),
                 modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PolicySheet(
+    selectedPolicy: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = FtoColors.Surface,
+        contentColor = FtoColors.Ink
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            SectionTitle("Incoming transfers")
+            Spacer(modifier = Modifier.height(2.dp))
+            listOf(
+                Triple("ask", "Ask", "Ask before saving incoming transfers from peers"),
+                Triple("trusted", "Trusted", "Auto-accept transfers from saved trusted peers")
+            ).forEach { (id, title, subtitle) ->
+                val selected = selectedPolicy == id
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (selected) FtoColors.Surface2 else FtoColors.Bg,
+                            SheetOptionShape
+                        )
+                        .border(
+                            1.dp,
+                            if (selected) FtoColors.Accent.copy(alpha = 0.6f) else FtoColors.Line,
+                            SheetOptionShape
+                        )
+                        .clip(SheetOptionShape)
+                        .clickable { onSelect(id) }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            fontFamily = FontSatoshi,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = FtoColors.Ink
+                        )
+                        Text(
+                            text = subtitle,
+                            fontFamily = FontSatoshi,
+                            fontSize = 13.sp,
+                            color = FtoColors.Muted
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) FtoColors.Accent else FtoColors.LineStrong)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SignalUrlSheet(
+    initialUrl: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var value by remember(initialUrl) { mutableStateOf(initialUrl) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = FtoColors.Surface,
+        contentColor = FtoColors.Ink
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            SectionTitle("Signal server")
+            FtoTextField(
+                value = value,
+                onValueChange = { value = it },
+                placeholder = DEFAULT_SIGNAL_URL,
+                mono = true
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FtoSecondaryButton(
+                    text = "Default",
+                    onClick = { value = DEFAULT_SIGNAL_URL },
+                    modifier = Modifier.weight(1f)
+                )
+                FtoPrimaryButton(
+                    text = "Save",
+                    onClick = { onSave(value) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TrustedWifiSheet(
+    trustedSsids: List<String>,
+    onAdd: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var newSsid by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = FtoColors.Surface,
+        contentColor = FtoColors.Ink
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SectionTitle("Trusted Wi-Fi")
+                Text(
+                    text = "Only listen on these networks. Leave empty for any Wi-Fi.",
+                    fontFamily = FontSatoshi,
+                    fontSize = 13.sp,
+                    color = FtoColors.Muted
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FtoTextField(
+                    value = newSsid,
+                    onValueChange = { newSsid = it },
+                    placeholder = "Wi-Fi SSID",
+                    modifier = Modifier.weight(1f)
+                )
+                FtoSecondaryButton(
+                    text = "Add",
+                    onClick = {
+                        if (newSsid.isNotBlank()) {
+                            onAdd(newSsid)
+                            newSsid = ""
+                        }
+                    },
+                    height = 56.dp
+                )
+            }
+            if (trustedSsids.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    trustedSsids.forEach { ssid ->
+                        Row(
+                            modifier = Modifier
+                                .background(FtoColors.Surface2, SsidChipShape)
+                                .border(1.dp, FtoColors.LineStrong, SsidChipShape)
+                                .clip(SsidChipShape)
+                                .clickable { onRemove(ssid) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = ssid,
+                                fontFamily = FontMono,
+                                fontSize = 12.sp,
+                                color = FtoColors.Ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                imageVector = FtoIcons.Close,
+                                contentDescription = "Remove $ssid",
+                                tint = FtoColors.Muted,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsValueRow(
+    label: String,
+    value: String,
+    monoValue: Boolean = false,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontFamily = FontSatoshi,
+            fontSize = 15.sp,
+            color = FtoColors.Ink
+        )
+        Spacer(modifier = Modifier.size(12.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f, fill = false)
+        ) {
+            Text(
+                text = value,
+                fontFamily = if (monoValue) FontMono else FontSatoshi,
+                fontSize = if (monoValue) 12.sp else 14.sp,
+                color = FtoColors.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Icon(
+                imageVector = FtoIcons.ChevronDown,
+                contentDescription = null,
+                tint = FtoColors.Dim,
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer { rotationZ = -90f }
             )
         }
     }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        fontFamily = FontSatoshi,
+        fontWeight = FontWeight.Bold,
+        fontSize = 17.sp,
+        color = FtoColors.Ink
+    )
 }

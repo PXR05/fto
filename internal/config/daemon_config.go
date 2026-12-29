@@ -17,7 +17,6 @@ const (
 const (
 	PolicyAsk     = "ask"
 	PolicyTrusted = "trusted"
-	PolicyManual  = "manual"
 )
 
 type DaemonConfig struct {
@@ -96,7 +95,7 @@ func (c DaemonConfig) WithDefaults() DaemonConfig {
 		c.BirthdaySockets = d.BirthdaySockets
 	}
 	switch c.Policy {
-	case PolicyAsk, PolicyTrusted, PolicyManual:
+	case PolicyAsk, PolicyTrusted:
 	default:
 		c.Policy = d.Policy
 	}

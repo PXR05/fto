@@ -58,7 +58,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -80,6 +79,7 @@ import dev.pxr0.fto.ui.PeersScreen
 import dev.pxr0.fto.ui.ReceiveScreen
 import dev.pxr0.fto.ui.SendScreen
 import dev.pxr0.fto.ui.SettingsScreen
+import dev.pxr0.fto.ui.components.FtoDivider
 import dev.pxr0.fto.ui.theme.FontSatoshi
 import dev.pxr0.fto.ui.theme.FtoColors
 import dev.pxr0.fto.ui.theme.FtoIcons
@@ -111,11 +111,25 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        runCatching {
+            val supportedModes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.supportedModes
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay.supportedModes
+            }
+            val bestMode = supportedModes?.maxByOrNull { it.refreshRate }
+            if (bestMode != null && window.attributes.preferredDisplayModeId != bestMode.modeId) {
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = bestMode.modeId
+                }
+            }
+        }
         val repo = FtoRepository.get(this)
         val isStress = BuildConfig.DEBUG && intent?.getBooleanExtra("stress_test", false) == true
         val isShowcase = BuildConfig.DEBUG && intent?.getBooleanExtra("showcase", false) == true
         if (isStress) {
-            repo.startMockStressLoad(8)
+            repo.startMockStressLoad(intent?.getIntExtra("stress_count", 24) ?: 24)
         } else if (isShowcase) {
             repo.seedShowcaseData()
             window.decorView.post {
@@ -143,7 +157,21 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
     val requestedTab by repo.requestedTab.collectAsState()
 
     val selectedTabState = rememberSaveable { mutableIntStateOf(initialTab) }
+    var composedTabs by remember { mutableStateOf(setOf(initialTab)) }
     val pageOffset = remember { Animatable(initialTab.toFloat()) }
+
+    LaunchedEffect(selectedTabState.intValue) {
+        delay(150L)
+        val cur = selectedTabState.intValue
+        val neighbors = setOf((cur - 1).coerceAtLeast(0), cur, (cur + 1).coerceAtMost(3))
+        if (!composedTabs.containsAll(neighbors)) {
+            composedTabs = composedTabs + neighbors
+        }
+        if (composedTabs.size < 4) {
+            delay(300L)
+            composedTabs = setOf(0, 1, 2, 3)
+        }
+    }
     var pagerWidthPx by remember { mutableFloatStateOf(1f) }
     var scanMode by remember { mutableStateOf(ScanMode.NONE) }
 
@@ -170,6 +198,7 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
     val navigateToTab = remember(scope) {
         { next: Int ->
             val target = next.coerceIn(0, 3)
+            if (target !in composedTabs) composedTabs = composedTabs + target
             selectedTabState.intValue = target
             scope.launch {
                 pageOffset.animateTo(
@@ -225,6 +254,7 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
                             velocity > 450f -> floor(cur).toInt().coerceIn(0, 3)
                             else -> cur.roundToInt().coerceIn(0, 3)
                         }
+                        if (target !in composedTabs) composedTabs = composedTabs + target
                         selectedTabState.intValue = target
                         scope.launch {
                             pageOffset.animateTo(
@@ -240,6 +270,7 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
                 )
         ) {
             for (page in 0..3) {
+                if (page !in composedTabs) continue
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -420,9 +451,7 @@ private fun PeersTab(
     val peers by repo.peers.collectAsState()
     val isRefreshingPeers by repo.isRefreshingPeers.collectAsState()
     val pairTicket by repo.pairTicket.collectAsState()
-    val pairQrPayload = remember(pairTicket) {
-        if (pairTicket.isNotEmpty()) repo.encodeCompactQr(pairTicket) else ByteArray(0)
-    }
+    val pairQrPayload by repo.pairQrPayload.collectAsState()
     val onRefresh = remember(repo) { { repo.refreshPeers() } }
     val onTrustPeer = remember(repo) { { ticketOrId: String, name: String -> repo.trustPeer(ticketOrId, name) } }
     val onRemovePeer = remember(repo) { { id: String -> repo.removePeer(id) } }
@@ -529,7 +558,7 @@ private fun SettingsTab(repo: FtoRepository) {
         onInstallUpdate = { apk ->
             AppUpdater.installApk(context, apk)
         },
-        onSave = { repo.saveSettings(it) }
+        onSave = { repo.saveSettings(it, silent = true) }
     )
 }
 
@@ -628,98 +657,87 @@ private fun FtoOverlayNavBar(
         )
     }
 
-    val scrimBrush = remember {
-        Brush.verticalGradient(
-            colorStops = arrayOf(
-                0.0f to Color.Transparent,
-                0.28f to FtoColors.Bg.copy(alpha = 0.80f),
-                0.56f to FtoColors.Bg.copy(alpha = 0.96f),
-                1.0f to FtoColors.Bg
-            )
-        )
-    }
-
-    Box(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(scrimBrush)
+            .background(FtoColors.Bg)
             .navigationBarsPadding()
-            .padding(top = 18.dp, bottom = 8.dp)
+            .padding(bottom = 6.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(60.dp)
-                    .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                tabs.forEachIndexed { index, tab ->
-                    val selected = activeTab == index
-                    val tint by animateColorAsState(
-                        targetValue = if (selected) FtoColors.Ink else FtoColors.Dim,
-                        animationSpec = tween(durationMillis = 150),
-                        label = "navTint"
-                    )
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.08f else 1f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
-                        label = "navScale"
-                    )
-                    val interaction = remember { MutableInteractionSource() }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(56.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null
-                            ) {
-                                if (!selected) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelect(index)
-                                }
-                            },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Box(
-                            modifier = Modifier.graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
-                            }
+        FtoDivider()
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(60.dp)
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEachIndexed { index, tab ->
+                val selected = activeTab == index
+                val tint by animateColorAsState(
+                    targetValue = if (selected) FtoColors.Ink else FtoColors.Dim,
+                    animationSpec = tween(durationMillis = 150),
+                    label = "navTint"
+                )
+                val iconScale by animateFloatAsState(
+                    targetValue = if (selected) 1.08f else 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "navScale"
+                )
+                val interaction = remember { MutableInteractionSource() }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null
                         ) {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.label,
-                                tint = tint,
-                                modifier = Modifier.size(21.dp)
-                            )
-                            if (index == 1 && inboxCount > 0 && !selected) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .align(Alignment.TopEnd)
-                                        .clip(CircleShape)
-                                        .background(FtoColors.Accent)
-                                )
+                            if (!selected) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelect(index)
                             }
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = tab.label,
-                            fontFamily = FontSatoshi,
-                            fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = tint,
-                            maxLines = 1
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = tint,
+                            modifier = Modifier.size(21.dp)
                         )
+                        if (index == 1 && inboxCount > 0 && !selected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .align(Alignment.TopEnd)
+                                    .clip(CircleShape)
+                                    .background(FtoColors.Accent)
+                            )
+                        }
                     }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = tab.label,
+                        fontFamily = FontSatoshi,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = tint,
+                        maxLines = 1
+                    )
                 }
             }
         }

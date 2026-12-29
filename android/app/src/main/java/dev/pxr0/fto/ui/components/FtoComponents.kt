@@ -10,7 +10,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,23 +30,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import kotlinx.coroutines.flow.StateFlow
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.semantics.Role
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,6 +85,22 @@ private val PressSpring = spring<Float>(
     stiffness = Spring.StiffnessMediumLow
 )
 
+private val PillBadgeShape = RoundedCornerShape(4.dp)
+private val ActionPillShape = RoundedCornerShape(10.dp)
+private val PrimaryBtnShape = RoundedCornerShape(14.dp)
+private val DangerBtnShape = RoundedCornerShape(12.dp)
+
+val PrimaryFillBrush: Brush = Brush.verticalGradient(
+    0.00f to Color(0xFFE0FF66),
+    0.18f to FtoColors.Accent,
+    1.00f to Color(0xFFCCE842)
+)
+val PrimaryBorderBrush: Brush = Brush.verticalGradient(
+    0.00f to Color.White.copy(alpha = 0.45f),
+    0.22f to Color(0xFFA8CF28),
+    1.00f to Color(0xFF9AC21E)
+)
+
 @Composable
 fun FtoDivider(modifier: Modifier = Modifier) {
     Box(
@@ -113,26 +131,13 @@ fun FtoPillBadge(
     active: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val bg by animateColorAsState(
-        targetValue = if (active) FtoColors.Accent.copy(alpha = 0.14f) else FtoColors.Surface2,
-        animationSpec = tween(160),
-        label = "pillBg"
-    )
-    val border by animateColorAsState(
-        targetValue = if (active) FtoColors.Accent.copy(alpha = 0.45f) else FtoColors.LineStrong,
-        animationSpec = tween(160),
-        label = "pillBorder"
-    )
-    val fg by animateColorAsState(
-        targetValue = if (active) FtoColors.Accent else FtoColors.Muted,
-        animationSpec = tween(160),
-        label = "pillFg"
-    )
+    val bg = if (active) FtoColors.Accent.copy(alpha = 0.14f) else FtoColors.Surface2
+    val border = if (active) FtoColors.Accent.copy(alpha = 0.45f) else FtoColors.LineStrong
+    val fg = if (active) FtoColors.Accent else FtoColors.Muted
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(4.dp))
+            .background(bg, PillBadgeShape)
+            .border(1.dp, border, PillBadgeShape)
             .padding(horizontal = 5.dp, vertical = 1.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -173,6 +178,15 @@ fun FtoProgressBar(
     } else {
         null
     }
+    val animatedFill = if (!indeterminate) {
+        animateFloatAsState(
+            targetValue = clamped,
+            animationSpec = tween(durationMillis = 200, easing = LinearEasing),
+            label = "ftoProgressFill"
+        )
+    } else {
+        null
+    }
 
     Canvas(
         modifier = modifier
@@ -199,14 +213,17 @@ fun FtoProgressBar(
                     cornerRadius = radius
                 )
             }
-        } else if (clamped > 0.002f) {
-            val fillW = (size.width * clamped).coerceAtLeast(size.height)
-            drawRoundRect(
-                color = color,
-                topLeft = Offset.Zero,
-                size = Size(fillW.coerceAtMost(size.width), size.height),
-                cornerRadius = radius
-            )
+        } else {
+            val p = animatedFill?.value ?: clamped
+            if (p > 0.002f) {
+                val fillW = (size.width * p).coerceAtLeast(size.height)
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset.Zero,
+                    size = Size(fillW.coerceAtMost(size.width), size.height),
+                    cornerRadius = radius
+                )
+            }
         }
     }
 }
@@ -247,40 +264,62 @@ fun FtoPrimaryButton(
         animationSpec = PressSpring,
         label = "btnScale"
     )
-    Button(
-        onClick = {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onClick()
-        },
-        enabled = enabled,
-        interactionSource = interaction,
+    val contentColor = if (enabled) FtoColors.AccentInk else FtoColors.Dim
+    Box(
         modifier = modifier
             .height(height)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-            },
-        shape = RoundedCornerShape(14.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = FtoColors.Accent,
-            contentColor = FtoColors.AccentInk,
-            disabledContainerColor = FtoColors.Surface2,
-            disabledContentColor = FtoColors.Dim
-        )
+            }
+            .shadow(
+                elevation = if (!enabled || pressed) 0.dp else 2.dp,
+                shape = PrimaryBtnShape,
+                ambientColor = Color.Black,
+                spotColor = Color.Black
+            )
+            .then(
+                if (enabled) {
+                    Modifier
+                        .background(PrimaryFillBrush, PrimaryBtnShape)
+                        .border(1.dp, PrimaryBorderBrush, PrimaryBtnShape)
+                } else {
+                    Modifier
+                        .background(FtoColors.Surface2, PrimaryBtnShape)
+                        .border(1.dp, FtoColors.Line, PrimaryBtnShape)
+                }
+            )
+            .clip(PrimaryBtnShape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button
+            ) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center
     ) {
-        if (icon != null) {
-            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (icon != null) {
+                Icon(imageVector = icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                fontFamily = FontSatoshi,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-        Text(
-            text = text,
-            fontFamily = FontSatoshi,
-            fontWeight = FontWeight.Bold,
-            fontSize = 15.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
@@ -300,37 +339,55 @@ fun FtoSecondaryButton(
         animationSpec = PressSpring,
         label = "secBtnScale"
     )
-    OutlinedButton(
-        onClick = onClick,
-        enabled = enabled,
-        interactionSource = interaction,
+    val contentColor = if (enabled) FtoColors.Ink else FtoColors.Dim
+    val iconColor = if (enabled) FtoColors.Muted else FtoColors.Dim
+    Box(
         modifier = modifier
             .height(height)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-            },
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, FtoColors.LineStrong),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = FtoColors.Surface2,
-            contentColor = FtoColors.Ink,
-            disabledContentColor = FtoColors.Dim
-        )
+            }
+            .then(
+                if (enabled) {
+                    Modifier
+                        .background(FtoColors.Surface2, PrimaryBtnShape)
+                        .border(1.dp, FtoColors.LineStrong, PrimaryBtnShape)
+                } else {
+                    Modifier
+                        .background(FtoColors.Surface, PrimaryBtnShape)
+                        .border(1.dp, FtoColors.Line, PrimaryBtnShape)
+                }
+            )
+            .clip(PrimaryBtnShape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
     ) {
-        if (icon != null) {
-            Icon(imageVector = icon, contentDescription = null, tint = FtoColors.Muted, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (icon != null) {
+                Icon(imageVector = icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                fontFamily = FontSatoshi,
+                fontWeight = FontWeight.Medium,
+                fontSize = 14.sp,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-        Text(
-            text = text,
-            fontFamily = FontSatoshi,
-            fontWeight = FontWeight.Medium,
-            fontSize = 14.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
@@ -348,24 +405,33 @@ fun FtoDangerButton(
         animationSpec = PressSpring,
         label = "dangerBtnScale"
     )
-    OutlinedButton(
-        onClick = onClick,
-        interactionSource = interaction,
+    Box(
         modifier = modifier
             .height(height)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-            },
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, FtoColors.Danger.copy(alpha = 0.55f)),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = FtoColors.DangerBg,
-            contentColor = FtoColors.Danger
-        )
+            }
+            .background(FtoColors.DangerBg, DangerBtnShape)
+            .border(1.dp, FtoColors.Danger.copy(alpha = 0.55f), DangerBtnShape)
+            .clip(DangerBtnShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Text(text = text, fontFamily = FontSatoshi, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1)
+        Text(
+            text = text,
+            fontFamily = FontSatoshi,
+            fontWeight = FontWeight.Medium,
+            fontSize = 14.sp,
+            color = FtoColors.Danger,
+            maxLines = 1
+        )
     }
 }
 
@@ -468,16 +534,6 @@ fun CodeInputRow(
     onSubmit: () -> Unit
 ) {
     val canSubmit = value.trim().isNotEmpty()
-    val bg by animateColorAsState(
-        targetValue = if (canSubmit) FtoColors.Accent else FtoColors.Surface,
-        animationSpec = tween(durationMillis = 150),
-        label = "goBg"
-    )
-    val border by animateColorAsState(
-        targetValue = if (canSubmit) FtoColors.Accent else FtoColors.LineStrong,
-        animationSpec = tween(durationMillis = 150),
-        label = "goBorder"
-    )
     val iconTint by animateColorAsState(
         targetValue = if (canSubmit) FtoColors.AccentInk else FtoColors.Dim,
         animationSpec = tween(durationMillis = 150),
@@ -508,9 +564,24 @@ fun CodeInputRow(
         Box(
             modifier = Modifier
                 .size(56.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(bg)
-                .border(1.dp, border, RoundedCornerShape(14.dp))
+                .shadow(
+                    elevation = if (canSubmit) 2.dp else 0.dp,
+                    shape = PrimaryBtnShape,
+                    ambientColor = Color.Black,
+                    spotColor = Color.Black
+                )
+                .then(
+                    if (canSubmit) {
+                        Modifier
+                            .background(PrimaryFillBrush, PrimaryBtnShape)
+                            .border(1.dp, PrimaryBorderBrush, PrimaryBtnShape)
+                    } else {
+                        Modifier
+                            .background(FtoColors.Surface, PrimaryBtnShape)
+                            .border(1.dp, FtoColors.LineStrong, PrimaryBtnShape)
+                    }
+                )
+                .clip(PrimaryBtnShape)
                 .clickable(enabled = canSubmit, onClick = onSubmit),
             contentAlignment = Alignment.Center
         ) {
@@ -524,14 +595,23 @@ fun CodeInputRow(
     }
 }
 
+private val INDETERMINATE_STATES = setOf("connecting", "handshaking", "waiting_for_peer", "verifying")
+
 @Composable
 fun MonochromeQrBox(
     payload: ByteArray,
     size: Dp = 232.dp,
     modifier: Modifier = Modifier
 ) {
-    val bitmap = remember(payload.contentHashCode()) {
-        runCatching { QrCodec.encodeMonochromeBitmap(payload, minSizePx = 480) }.getOrNull()
+    val payloadKey = remember(payload) { payload.contentHashCode() }
+    val imageBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = payloadKey) {
+        value = if (payload.isEmpty()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                runCatching { QrCodec.encodeMonochromeBitmap(payload, minSizePx = 480).asImageBitmap() }.getOrNull()
+            }
+        }
     }
     Box(
         modifier = modifier
@@ -540,14 +620,29 @@ fun MonochromeQrBox(
             .background(FtoColors.Surface),
         contentAlignment = Alignment.Center
     ) {
-        if (bitmap != null) {
+        val bmp = imageBitmap
+        if (bmp != null) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = bmp,
                 contentDescription = "QR code",
                 modifier = Modifier.size(size),
                 filterQuality = FilterQuality.None
             )
         }
+    }
+}
+
+private fun formatTransferMetrics(t: TransferProgress): String = when {
+    t.state == "completed" -> buildString {
+        if (t.peerName.isNotEmpty()) append("${t.peerName} · ")
+        append(formatBytes(t.bytesTransferred))
+        if (t.sha256.isNotEmpty()) append(" · ${shortHash(t.sha256)}")
+    }
+    t.error.isNotEmpty() -> t.error
+    else -> buildString {
+        if (t.peerName.isNotEmpty()) append("${t.peerName} · ")
+        append(formatBytes(t.bytesTransferred))
+        if (t.totalBytes > 0L) append(" / ${formatBytes(t.totalBytes)}")
     }
 }
 
@@ -560,18 +655,97 @@ fun TransferProgressRow(
     collectLiveProvider: () -> Boolean = { true },
     modifier: Modifier = Modifier
 ) {
-    val haptics = LocalHapticFeedback.current
-    LaunchedEffect(transfer.id, transfer.state) {
-        if (transfer.state == "completed") {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        }
-    }
-
     val statusColor = when (transfer.state) {
         "completed" -> FtoColors.Good
         "error", "rejected", "cancelled" -> FtoColors.Danger
         else -> FtoColors.Muted
     }
+    val title = remember(transfer.fileName, transfer.direction) {
+        transfer.fileName.ifBlank { if (transfer.direction == "send") "Sending" else "Receiving" }
+    }
+
+    if (!transfer.isActive) {
+        val metrics = remember(transfer.state, transfer.peerName, transfer.bytesTransferred, transfer.totalBytes, transfer.sha256, transfer.error) {
+            formatTransferMetrics(transfer)
+        }
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    fontFamily = FontSatoshi,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = FtoColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = metrics,
+                    fontFamily = FontMono,
+                    fontSize = 11.sp,
+                    letterSpacing = MonoTracking,
+                    color = statusColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (transfer.state == "completed" && onOpen != null) {
+                Spacer(modifier = Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .background(FtoColors.Surface2, ActionPillShape)
+                        .border(1.dp, FtoColors.LineStrong, ActionPillShape)
+                        .clickable { onOpen.invoke(transfer) }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Open",
+                        fontFamily = FontSatoshi,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = FtoColors.Ink,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    ActiveTransferProgressContent(
+        fallback = transfer,
+        title = title,
+        statusColor = statusColor,
+        liveFlow = liveFlow,
+        collectLiveProvider = collectLiveProvider,
+        onCancel = onCancel,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun ActiveTransferProgressContent(
+    fallback: TransferProgress,
+    title: String,
+    statusColor: Color,
+    liveFlow: StateFlow<TransferProgress>?,
+    collectLiveProvider: () -> Boolean,
+    onCancel: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val collectLive by remember(collectLiveProvider) { derivedStateOf { collectLiveProvider() } }
+    val liveState = if (collectLive && liveFlow != null) liveFlow.collectAsState() else null
 
     Column(
         modifier = modifier
@@ -588,7 +762,7 @@ fun TransferProgressRow(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = transfer.fileName.ifBlank { if (transfer.direction == "send") "Sending" else "Receiving" },
+                    text = title,
                     fontFamily = FontSatoshi,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
@@ -596,113 +770,65 @@ fun TransferProgressRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                TransferMetricsText(
-                    fallback = transfer,
-                    liveFlow = liveFlow,
-                    collectLiveProvider = collectLiveProvider,
-                    color = statusColor
+                LiveTransferMetricsText(
+                    fallback = fallback,
+                    liveState = liveState,
+                    statusColor = statusColor
                 )
             }
-            if (transfer.isActive) {
-                Spacer(modifier = Modifier.width(10.dp))
-                Box(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(FtoColors.Danger.copy(alpha = 0.12f))
-                        .border(1.dp, FtoColors.Danger.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                        .clickable { onCancel(transfer.id) }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Cancel",
-                        fontFamily = FontSatoshi,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        color = FtoColors.Danger,
-                        maxLines = 1
-                    )
-                }
-            } else if (transfer.state == "completed" && onOpen != null) {
-                Spacer(modifier = Modifier.width(10.dp))
-                Box(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(FtoColors.Surface2)
-                        .border(1.dp, FtoColors.LineStrong, RoundedCornerShape(10.dp))
-                        .clickable { onOpen.invoke(transfer) }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Open",
-                        fontFamily = FontSatoshi,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        color = FtoColors.Ink,
-                        maxLines = 1
-                    )
-                }
+            Spacer(modifier = Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .height(32.dp)
+                    .background(FtoColors.Danger.copy(alpha = 0.12f), ActionPillShape)
+                    .border(1.dp, FtoColors.Danger.copy(alpha = 0.45f), ActionPillShape)
+                    .clickable { onCancel(fallback.id) }
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Cancel",
+                    fontFamily = FontSatoshi,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = FtoColors.Danger,
+                    maxLines = 1
+                )
             }
         }
-
-        if (transfer.isActive) {
-            Spacer(modifier = Modifier.height(6.dp))
-            TransferLiveProgressBar(
-                fallback = transfer,
-                liveFlow = liveFlow,
-                collectLiveProvider = collectLiveProvider
-            )
-        }
+        Spacer(modifier = Modifier.height(6.dp))
+        LiveTransferProgressBar(
+            fallback = fallback,
+            liveState = liveState
+        )
     }
 }
 
 @Composable
-private fun TransferMetricsText(
+private fun LiveTransferMetricsText(
     fallback: TransferProgress,
-    liveFlow: StateFlow<TransferProgress>?,
-    collectLiveProvider: () -> Boolean,
-    color: Color
+    liveState: State<TransferProgress>?,
+    statusColor: Color
 ) {
-    val collectLive by remember(collectLiveProvider) { derivedStateOf { collectLiveProvider() } }
-    val t = if (collectLive && liveFlow != null) liveFlow.collectAsState().value else fallback
-    val metrics = when {
-        t.state == "completed" -> buildString {
-            if (t.peerName.isNotEmpty()) append("${t.peerName} · ")
-            append(formatBytes(t.bytesTransferred))
-            if (t.sha256.isNotEmpty()) append(" · ${shortHash(t.sha256)}")
-        }
-        t.error.isNotEmpty() -> t.error
-        else -> buildString {
-            if (t.peerName.isNotEmpty()) append("${t.peerName} · ")
-            append(formatBytes(t.bytesTransferred))
-            if (t.totalBytes > 0L) append(" / ${formatBytes(t.totalBytes)}")
-        }
-    }
+    val current = liveState?.value ?: fallback
     Text(
-        text = metrics,
+        text = formatTransferMetrics(current),
         fontFamily = FontMono,
         fontSize = 11.sp,
         letterSpacing = MonoTracking,
-        color = color,
+        color = statusColor,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
     )
 }
 
 @Composable
-private fun TransferLiveProgressBar(
+private fun LiveTransferProgressBar(
     fallback: TransferProgress,
-    liveFlow: StateFlow<TransferProgress>?,
-    collectLiveProvider: () -> Boolean
+    liveState: State<TransferProgress>?
 ) {
-    val collectLive by remember(collectLiveProvider) { derivedStateOf { collectLiveProvider() } }
-    val liveState = if (collectLive && liveFlow != null) liveFlow.collectAsState() else null
-    val initialIndeterminate = fallback.totalBytes <= 0L &&
-        fallback.state in setOf("connecting", "handshaking", "waiting_for_peer", "verifying")
-    if (initialIndeterminate && (liveState?.value?.totalBytes ?: fallback.totalBytes) <= 0L) {
+    val current = liveState?.value ?: fallback
+    if (current.totalBytes <= 0L && current.state in INDETERMINATE_STATES) {
         FtoProgressBar(
             progress = -1f,
             height = 3.dp,
@@ -711,13 +837,18 @@ private fun TransferLiveProgressBar(
         )
         return
     }
+    val targetProgress = if (current.totalBytes > 0L) current.fraction.coerceIn(0f, 1f) else 0f
+    val animatedProgress = animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = tween(durationMillis = 210, easing = LinearEasing),
+        label = "txLiveProgress"
+    )
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(3.dp)
     ) {
-        val t = liveState?.value ?: fallback
-        val p = if (t.totalBytes > 0L) t.fraction.coerceIn(0f, 1f) else 0f
+        val p = animatedProgress.value
         val radius = CornerRadius(size.height / 2f, size.height / 2f)
         drawRoundRect(
             color = FtoColors.LineStrong,

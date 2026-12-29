@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,6 +57,8 @@ class FtoRepository private constructor(private val context: Context) {
     val settings: StateFlow<DaemonSettings> = _settings.asStateFlow()
     private val _pairTicket = MutableStateFlow("")
     val pairTicket: StateFlow<String> = _pairTicket.asStateFlow()
+    private val _pairQrPayload = MutableStateFlow(ByteArray(0))
+    val pairQrPayload: StateFlow<ByteArray> = _pairQrPayload.asStateFlow()
     private val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice.asStateFlow()
     private val _pendingSharedText = MutableStateFlow<String?>(null)
@@ -79,10 +82,43 @@ class FtoRepository private constructor(private val context: Context) {
     private val transferFlows = java.util.concurrent.ConcurrentHashMap<String, MutableStateFlow<TransferProgress>>()
     private val lastProgressState = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val dirtyTransferIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val flushSignal = Channel<Unit>(Channel.CONFLATED)
     @Volatile
     private var flushLoopStarted = false
+    @Volatile
+    private var lastOnlinePeerCount = -1
 
-    fun transferFlow(id: String): StateFlow<TransferProgress>? = transferFlows[id]?.asStateFlow()
+    fun transferFlow(id: String): StateFlow<TransferProgress>? = transferFlows[id]
+
+    private fun updatePairTicket(ticket: String) {
+        if (ticket == _pairTicket.value) return
+        _pairTicket.value = ticket
+        if (ticket.isEmpty()) {
+            _pairQrPayload.value = ByteArray(0)
+            return
+        }
+        scope.launch(Dispatchers.Default) {
+            val encoded = runCatching { Mobile.encodeCompactQRPayload(ticket) }.getOrDefault(ByteArray(0))
+            if (_pairTicket.value == ticket) {
+                _pairQrPayload.value = encoded
+            }
+        }
+    }
+
+    private fun pruneTerminalTransfers() {
+        if (pendingTransfers.size <= MAX_RETAINED_TRANSFERS) return
+        val terminalKeys = pendingTransfers.entries
+            .filter { it.value.isTerminal }
+            .map { it.key }
+            .sorted()
+        val toDrop = pendingTransfers.size - MAX_RETAINED_TRANSFERS
+        for (i in 0 until minOf(toDrop, terminalKeys.size)) {
+            val k = terminalKeys[i]
+            pendingTransfers.remove(k)
+            transferFlows.remove(k)
+            lastProgressState.remove(k)
+        }
+    }
     fun ensureStarted() {
         if (started) return
         synchronized(this) {
@@ -98,7 +134,7 @@ class FtoRepository private constructor(private val context: Context) {
         if (flushLoopStarted) return
         flushLoopStarted = true
         scope.launch {
-            while (true) {
+            for (ignored in flushSignal) {
                 delay(200L)
                 if (dirtyTransferIds.isNotEmpty()) {
                     val ids = dirtyTransferIds.toList()
@@ -263,7 +299,7 @@ class FtoRepository private constructor(private val context: Context) {
             _settings.value = FtoJson.parseSettings(it)
         }
         runCatching { eng.pairTicket() }.onSuccess {
-            _pairTicket.value = it
+            updatePairTicket(it)
         }
     }
     private fun handleEvent(payloadJSON: String) {
@@ -286,10 +322,12 @@ class FtoRepository private constructor(private val context: Context) {
                     pendingTransfers[tp.id] = tp
                     val flow = transferFlows.computeIfAbsent(tp.id) { MutableStateFlow(tp) }
                     if (stateChanged || tp.state != "transferring") {
+                        if (tp.isTerminal) pruneTerminalTransfers()
                         flow.value = tp
                         _transfers.value = HashMap(pendingTransfers)
                     } else {
                         dirtyTransferIds.add(tp.id)
+                        flushSignal.trySend(Unit)
                     }
                     if (tp.state == "transferring" || tp.state == "verifying" || tp.state == "completed") {
                         if (tp.direction == "send" && _sendingToPeer.value) {
@@ -299,7 +337,7 @@ class FtoRepository private constructor(private val context: Context) {
                             _joiningOneOff.value = false
                         }
                     }
-                    if (tp.isActive) {
+                    if (stateChanged && tp.isActive) {
                         FtoTransferService.ensureRunning(context)
                     }
                     if (stateChanged && tp.state == "completed" && tp.direction == "receive") {
@@ -324,7 +362,11 @@ class FtoRepository private constructor(private val context: Context) {
                     val list = FtoJson.parsePeers(data.optJSONArray("peers")?.toString().orEmpty())
                     _peers.value = list
                     DirectShareManager.syncShortcuts(context, list)
-                    engine?.let { _status.value = FtoJson.parseStatus(it.statusJSON()) }
+                    val onlineCount = list.count { it.online }
+                    if (onlineCount != lastOnlinePeerCount) {
+                        lastOnlinePeerCount = onlineCount
+                        engine?.let { _status.value = FtoJson.parseStatus(it.statusJSON()) }
+                    }
                 }
                 "trust_request" -> {
                     val peerId = data.optString("peer_id")
@@ -520,7 +562,7 @@ class FtoRepository private constructor(private val context: Context) {
                 networkProvider?.pushSnapshot()
                 _peers.value = FtoJson.parsePeers(eng.refreshPeersJSON())
                 _status.value = FtoJson.parseStatus(eng.statusJSON())
-                runCatching { eng.pairTicket() }.onSuccess { _pairTicket.value = it }
+                runCatching { eng.pairTicket() }.onSuccess { updatePairTicket(it) }
                 val elapsed = System.currentTimeMillis() - startedAt
                 if (elapsed < 350L) delay(350L - elapsed)
             } finally {
@@ -645,15 +687,16 @@ class FtoRepository private constructor(private val context: Context) {
         }
     }
 
-    fun saveSettings(updated: DaemonSettings) {
+    fun saveSettings(updated: DaemonSettings, silent: Boolean = false) {
+        if (updated == _settings.value) return
         val eng = engine ?: return
         scope.launch {
             try {
                 eng.saveConfigJSON(FtoJson.encodeSettings(updated))
                 _settings.value = updated
                 runCatching { _status.value = FtoJson.parseStatus(eng.statusJSON()) }
-                runCatching { eng.pairTicket() }.onSuccess { _pairTicket.value = it }
-                _notice.value = "Settings saved"
+                runCatching { eng.pairTicket() }.onSuccess { updatePairTicket(it) }
+                if (!silent) _notice.value = "Settings saved"
             } catch (t: Throwable) {
                 _notice.value = t.message ?: "Save failed"
             }
@@ -784,44 +827,77 @@ class FtoRepository private constructor(private val context: Context) {
             )
         )
     }
-    fun startMockStressLoad(count: Int = 6) {
+    fun startMockStressLoad(count: Int = 24) {
         seedShowcaseData()
         startTransferFlushLoop()
+        val mockPeers = (1..20).map { i ->
+            val trusted = i <= 14
+            PeerItem(
+                id = "peer-stress-$i",
+                name = "Device $i",
+                fingerprint = "a1b2c3d4e5f60718293a4b5c6d7e${i.toString().padStart(4, '0')}",
+                addrs = listOf("10.0.0.${10 + i}:45972"),
+                source = if (i % 2 == 0) "lan" else "signal",
+                trusted = trusted,
+                autoAccept = i % 3 == 0,
+                trustTier = when {
+                    !trusted -> ""
+                    i % 4 == 0 -> "self"
+                    i % 3 == 0 -> "trusted"
+                    else -> "ask"
+                },
+                trustState = when {
+                    trusted -> "mutual"
+                    i % 2 == 0 -> "pending_outbound"
+                    else -> "pending_inbound"
+                },
+                online = i % 3 != 0
+            )
+        }
+        _peers.value = mockPeers
         val total = 52_428_800L
-        val map = LinkedHashMap<String, TransferProgress>()
+        val map = LinkedHashMap<String, TransferProgress>(count * 2)
         val ids = ArrayList<String>(count * 2)
         for (i in 1..count) {
+            val isCompleted = i > count / 2
             val txId = "tx-stress-$i"
             val tx = TransferProgress(
                 id = txId,
                 direction = "send",
                 peerName = "L5P",
-                fileName = "0$i. You Can't Run From Me.flac",
-                state = "transferring",
-                bytesTransferred = (i * 2_000_000L) % total,
+                fileName = "${i.toString().padStart(2, '0')}. You Can't Run From Me.flac",
+                state = if (isCompleted) "completed" else "transferring",
+                bytesTransferred = if (isCompleted) total else (i * 2_000_000L) % total,
                 totalBytes = total,
-                speedBps = 4_800_000.0
+                speedBps = if (isCompleted) 0.0 else 4_800_000.0,
+                sha256 = if (isCompleted) "e3b0c44298fc1c149afbf4c8996fb924" else ""
             )
             map[txId] = tx
             pendingTransfers[txId] = tx
-            transferFlows[txId] = MutableStateFlow(tx)
-            ids.add(txId)
+            if (!isCompleted) {
+                transferFlows[txId] = MutableStateFlow(tx)
+                ids.add(txId)
+            }
 
             val rxId = "rx-stress-$i"
             val rx = TransferProgress(
                 id = rxId,
                 direction = "receive",
                 peerName = "L5P",
-                fileName = "0$i. Studio Master Track.flac",
-                state = "transferring",
-                bytesTransferred = (i * 3_100_000L) % total,
+                fileName = "${i.toString().padStart(2, '0')}. Studio Master Track.flac",
+                state = if (isCompleted) "completed" else "transferring",
+                bytesTransferred = if (isCompleted) total else (i * 3_100_000L) % total,
                 totalBytes = total,
-                speedBps = 5_200_000.0
+                speedBps = if (isCompleted) 0.0 else 5_200_000.0,
+                sha256 = if (isCompleted) "8f434346648f6b96df89dda901c5176b" else "",
+                savedPath = if (isCompleted) "/storage/emulated/0/Download/fto/track-$i.flac" else ""
             )
             map[rxId] = rx
             pendingTransfers[rxId] = rx
-            transferFlows[rxId] = MutableStateFlow(rx)
-            ids.add(rxId)
+            if (!isCompleted) {
+                transferFlows[rxId] = MutableStateFlow(rx)
+                ids.add(rxId)
+            }
         }
         _transfers.value = HashMap(map)
         scope.launch {
@@ -833,10 +909,12 @@ class FtoRepository private constructor(private val context: Context) {
                     pendingTransfers[id] = cur.copy(bytesTransferred = next)
                     dirtyTransferIds.add(id)
                 }
+                flushSignal.trySend(Unit)
             }
         }
     }
     companion object {
+        private const val MAX_RETAINED_TRANSFERS = 50
         @Volatile
         private var instance: FtoRepository? = null
         fun get(context: Context): FtoRepository {

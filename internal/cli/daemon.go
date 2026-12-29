@@ -37,7 +37,7 @@ func runDaemon(args []string) int {
 		fs := flag.NewFlagSet("fto daemon run", flag.ContinueOnError)
 		fs.IntVar(&cfg.ListenPort, "port", cfg.ListenPort, "QUIC listen port")
 		fs.StringVar(&cfg.OutputDir, "output", cfg.OutputDir, "Default directory for received files")
-		fs.StringVar(&cfg.Policy, "policy", cfg.Policy, "Incoming transfer policy: ask, trusted, or manual")
+		fs.StringVar(&cfg.Policy, "policy", cfg.Policy, "Incoming transfer policy: ask or trusted")
 		fs.StringVar(&cfg.DeviceName, "name", cfg.DeviceName, "Device display name")
 		fs.StringVar(&cfg.SignalURL, "signal", cfg.SignalURL, "Signaling server URL for WAN presence (default: "+config.DefaultSignalURL+")")
 		noSignal := fs.Bool("no-signal", false, "Disable HTTP signaling server (LAN and direct probes only)")

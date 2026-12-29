@@ -12,7 +12,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,11 +53,12 @@ import dev.pxr0.fto.data.TransferProgress
 import kotlinx.coroutines.flow.StateFlow
 import dev.pxr0.fto.data.formatBytes
 import dev.pxr0.fto.ui.components.CodeInputRow
-import dev.pxr0.fto.ui.components.FtoDangerButton
 import dev.pxr0.fto.ui.components.FtoDivider
 import dev.pxr0.fto.ui.components.FtoPrimaryButton
 import dev.pxr0.fto.ui.components.FtoProgressBar
 import dev.pxr0.fto.ui.components.FtoSecondaryButton
+import dev.pxr0.fto.ui.components.PrimaryBorderBrush
+import dev.pxr0.fto.ui.components.PrimaryFillBrush
 import dev.pxr0.fto.ui.components.TransferProgressRow
 import dev.pxr0.fto.ui.theme.FontMono
 import dev.pxr0.fto.ui.theme.MonoTracking
@@ -63,6 +69,8 @@ import dev.pxr0.fto.util.isSafeWebUrl
 import dev.pxr0.fto.util.openSafeWebUrl
 import dev.pxr0.fto.util.openSavedTransfer
 import dev.pxr0.fto.util.pasteText
+
+private val InboxActionShape = RoundedCornerShape(12.dp)
 
 @Composable
 fun ReceiveScreen(
@@ -93,10 +101,22 @@ fun ReceiveScreen(
     }
 
     val hasItems = inbox.isNotEmpty() || inboundTransfers.isNotEmpty()
+    val onOpenTransfer = remember<(TransferProgress) -> Unit>(context) {
+        { it ->
+            when {
+                it.payloadType == "url" && isSafeWebUrl(it.textContent) -> openSafeWebUrl(context, it.textContent)
+                it.payloadType == "text" && it.textContent.isNotBlank() -> {
+                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("FTO", it.textContent))
+                }
+                else -> openSavedTransfer(context, it.savedPath, it.fileName)
+            }
+        }
+    }
     val density = LocalDensity.current
     val imeBottom = with(density) { WindowInsets.ime.getBottom(this).toDp() }
     val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
-    val bottomInset = maxOf(navBottom + 92.dp, imeBottom + 12.dp)
+    val bottomInset = maxOf(navBottom + 76.dp, imeBottom + 12.dp)
 
     val heroTop = (LocalConfiguration.current.screenHeightDp * 0.26f).dp
     Column(
@@ -157,7 +177,9 @@ fun ReceiveScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             FtoDivider()
                         }
-                        items(inbox, key = { it.id }) { item ->
+                        items(inbox, key = { it.id }, contentType = { "inbox" }) { item ->
+                            val onAccept = remember(item.id, onRespondInbox) { { onRespondInbox(item.id, true) } }
+                            val onReject = remember(item.id, onRespondInbox) { { onRespondInbox(item.id, false) } }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -178,9 +200,11 @@ fun ReceiveScreen(
                                     fontSize = 15.sp,
                                     color = FtoColors.Ink
                                 )
-                                val meta = buildString {
-                                    append("${item.name} · ${formatBytes(item.totalSize)}")
-                                    if (item.isArchive && item.entryCount > 0) append(" · ${item.entryCount} files")
+                                val meta = remember(item.name, item.totalSize, item.isArchive, item.entryCount) {
+                                    buildString {
+                                        append("${item.name} · ${formatBytes(item.totalSize)}")
+                                        if (item.isArchive && item.entryCount > 0) append(" · ${item.entryCount} files")
+                                    }
                                 }
                                 Text(
                                     text = meta,
@@ -196,17 +220,42 @@ fun ReceiveScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    FtoPrimaryButton(
-                                        text = "Accept",
-                                        onClick = { onRespondInbox(item.id, true) },
-                                        modifier = Modifier.weight(1f),
-                                        height = 40.dp
-                                    )
-                                    FtoDangerButton(
-                                        text = "Reject",
-                                        onClick = { onRespondInbox(item.id, false) },
-                                        height = 40.dp
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .background(PrimaryFillBrush, InboxActionShape)
+                                            .border(1.dp, PrimaryBorderBrush, InboxActionShape)
+                                            .clickable(onClick = onAccept),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Accept",
+                                            fontFamily = FontSatoshi,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            color = FtoColors.AccentInk,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .height(40.dp)
+                                            .background(FtoColors.DangerBg, InboxActionShape)
+                                            .border(1.dp, FtoColors.Danger.copy(alpha = 0.55f), InboxActionShape)
+                                            .clickable(onClick = onReject)
+                                            .padding(horizontal = 16.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Reject",
+                                            fontFamily = FontSatoshi,
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 14.sp,
+                                            color = FtoColors.Danger,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                             FtoDivider()
@@ -227,22 +276,14 @@ fun ReceiveScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                         }
                         items(inboundTransfers, key = { it.id }, contentType = { "tx" }) { tx ->
+                            val flow = remember(tx.id, transferFlowProvider) { transferFlowProvider(tx.id) }
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 TransferProgressRow(
                                     transfer = tx,
                                     onCancel = onCancelTransfer,
-                                    liveFlow = transferFlowProvider(tx.id),
+                                    liveFlow = flow,
                                     collectLiveProvider = isActiveTabProvider,
-                                    onOpen = {
-                                        when {
-                                            it.payloadType == "url" && isSafeWebUrl(it.textContent) -> openSafeWebUrl(context, it.textContent)
-                                            it.payloadType == "text" && it.textContent.isNotBlank() -> {
-                                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                                cm.setPrimaryClip(android.content.ClipData.newPlainText("FTO", it.textContent))
-                                            }
-                                            else -> openSavedTransfer(context, it.savedPath, it.fileName)
-                                        }
-                                    }
+                                    onOpen = onOpenTransfer
                                 )
                                 FtoDivider()
                             }
@@ -255,7 +296,7 @@ fun ReceiveScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             AnimatedVisibility(

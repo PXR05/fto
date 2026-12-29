@@ -73,6 +73,10 @@ import dev.pxr0.fto.util.copyText
 
 private enum class SendViewMode { EMPTY, ACTIVE, CODE }
 
+private val CODE_ACTIVE_STATES = setOf("handshaking", "transferring", "verifying", "completed")
+private val INDETERMINATE_TX_STATES = setOf("connecting", "handshaking", "waiting_for_peer", "verifying")
+private val PeerRowShape = RoundedCornerShape(12.dp)
+
 private sealed interface SendQueueEntry {
     val key: String
     data class FileEntry(val file: SelectedFile) : SendQueueEntry {
@@ -166,7 +170,7 @@ fun SendScreen(
                 ) {
                     val activeTx = session?.let { active ->
                         outboundTransfers.firstOrNull {
-                            it.id == active.transferId && it.state in setOf("handshaking", "transferring", "verifying", "completed")
+                            it.id == active.transferId && it.state in CODE_ACTIVE_STATES
                         }
                     }
                     val codePhase = when {
@@ -221,7 +225,7 @@ fun SendScreen(
                                 else -> if (activeTx != null) {
                                     val txProgress = when {
                                         activeTx.totalBytes > 0L -> activeTx.fraction
-                                        activeTx.state in setOf("connecting", "handshaking", "waiting_for_peer", "verifying") -> -1f
+                                        activeTx.state in INDETERMINATE_TX_STATES -> -1f
                                         else -> 0f
                                     }
                                     val pctText = if (activeTx.totalBytes > 0L) {
@@ -399,7 +403,7 @@ fun SendScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .navigationBarsPadding()
-                        .padding(bottom = 84.dp)
+                        .padding(bottom = 76.dp)
                 ) {
                     LazyColumn(
                         modifier = Modifier
@@ -562,8 +566,14 @@ fun SendScreen(
                                 }
                             }
                             items(outboundTransfers, key = { it.id }, contentType = { "tx" }) { tx ->
+                                val flow = remember(tx.id, transferFlowProvider) { transferFlowProvider(tx.id) }
                                 Column(modifier = Modifier.fillMaxWidth()) {
-                                    TransferProgressRow(transfer = tx, onCancel = onCancelTransfer, liveFlow = transferFlowProvider(tx.id), collectLiveProvider = isActiveTabProvider)
+                                    TransferProgressRow(
+                                        transfer = tx,
+                                        onCancel = onCancelTransfer,
+                                        liveFlow = flow,
+                                        collectLiveProvider = isActiveTabProvider
+                                    )
                                     FtoDivider()
                                 }
                             }
@@ -574,7 +584,7 @@ fun SendScreen(
                         targetState = selectedFiles.isEmpty(),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
                         transitionSpec = {
                             fadeIn(tween(140, easing = FastOutSlowInEasing)) togetherWith
                                 fadeOut(tween(100, easing = FastOutSlowInEasing))
@@ -759,9 +769,8 @@ private fun SendPeerRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .background(bg, PeerRowShape)
+            .border(1.dp, borderColor, PeerRowShape)
             .clickable(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

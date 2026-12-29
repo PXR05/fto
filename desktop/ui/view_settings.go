@@ -31,7 +31,6 @@ func (a *App) viewSettings() {
 					ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 						a.policyTile(config.PolicyAsk, "Ask")
 						a.policyTile(config.PolicyTrusted, "Trusted")
-						a.policyTile(config.PolicyManual, "Manual")
 					})
 				})
 

@@ -11,6 +11,8 @@ import dev.pxr0.fto.ShareActivity
 
 object DirectShareManager {
     private const val SHARE_CATEGORY = "dev.pxr0.fto.category.SHARE_TARGET"
+    @Volatile
+    private var lastSyncedKey: String? = null
 
     fun syncShortcuts(context: Context, peers: List<PeerItem>) {
         runCatching {
@@ -22,6 +24,10 @@ object DirectShareManager {
                         .thenBy { it.name.lowercase() }
                 )
                 .take(4)
+
+            val syncKey = ranked.joinToString("|") { "${it.id}:${it.name}:${it.trustTier}" }
+            if (syncKey == lastSyncedKey) return
+            lastSyncedKey = syncKey
 
             val shortcuts = ranked.mapIndexed { idx, peer ->
                 val label = peer.name.ifBlank { shortHash(peer.fingerprint) }

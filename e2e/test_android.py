@@ -131,7 +131,7 @@ def run_suite(runner: TestRunner, *, serial: str | None = None, build: bool = Fa
 
     def test_settings_signal_status() -> str:
         assert adb.tap_text("Settings", timeout=8), "could not tap Settings tab"
-        valid_labels = ("Connected", "Idle · no saved peers", "Offline · Retry", "Off")
+        valid_labels = ("Connected", "Idle", "Idle · no saved peers", "Offline · Retry", "Off")
         def find_status() -> str | None:
             root = adb.dump_ui_xml()
             for t in adb.list_texts(root):

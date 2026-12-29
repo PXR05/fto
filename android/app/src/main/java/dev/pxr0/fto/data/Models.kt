@@ -1,9 +1,11 @@
 package dev.pxr0.fto.data
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 
+@Immutable
 data class EngineStatus(
     val running: Boolean = false,
     val peerId: String = "",
@@ -17,6 +19,7 @@ data class EngineStatus(
     val inboxCount: Int = 0
 )
 
+@Immutable
 data class PeerItem(
     val id: String,
     val name: String,
@@ -32,6 +35,7 @@ data class PeerItem(
     val lastSeen: String = ""
 )
 
+@Immutable
 data class InboxItem(
     val id: String,
     val peerId: String,
@@ -46,6 +50,19 @@ data class InboxItem(
     val receivedAt: String = ""
 )
 
+private val ACTIVE_TRANSFER_STATES = setOf(
+    "preparing",
+    "waiting_for_peer",
+    "connecting",
+    "handshaking",
+    "waiting_approval",
+    "transferring",
+    "verifying"
+)
+
+private val TERMINAL_TRANSFER_STATES = setOf("completed", "rejected", "cancelled", "error")
+
+@Immutable
 data class TransferProgress(
     val id: String,
     val direction: String,
@@ -67,23 +84,16 @@ data class TransferProgress(
     val error: String = ""
 ) {
     val isActive: Boolean
-        get() = state in setOf(
-            "preparing",
-            "waiting_for_peer",
-            "connecting",
-            "handshaking",
-            "waiting_approval",
-            "transferring",
-            "verifying"
-        )
+        get() = state in ACTIVE_TRANSFER_STATES
 
     val isTerminal: Boolean
-        get() = state in setOf("completed", "rejected", "cancelled", "error")
+        get() = state in TERMINAL_TRANSFER_STATES
 
     val fraction: Float
         get() = if (totalBytes > 0L) (bytesTransferred.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
 }
 
+@Immutable
 data class DaemonSettings(
     val deviceName: String = "",
     val listenPort: Int = 45872,
@@ -98,6 +108,7 @@ data class DaemonSettings(
     val signalUrl: String = ""
 )
 
+@Immutable
 data class SelectedFile(
     val uri: Uri,
     val name: String,
@@ -119,6 +130,7 @@ data class ScannedQr(
     val name: String = ""
 )
 
+@Immutable
 data class LocalInterfaceInfo(
     val ip: String,
     val kind: String,
@@ -294,8 +306,11 @@ fun formatBytes(bytes: Long): String {
         exp++
         v /= unit
     }
+    val tenths = ((bytes * 10L) + (div / 2L)) / div
+    val whole = tenths / 10L
+    val frac = tenths % 10L
     val prefix = "KMGTPE"[exp]
-    return String.format("%.1f %ciB", bytes.toDouble() / div.toDouble(), prefix)
+    return "$whole.$frac ${prefix}iB"
 }
 
 fun formatSpeed(bps: Double): String {

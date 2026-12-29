@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -14,9 +13,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,7 +66,8 @@ import dev.pxr0.fto.ui.components.FtoOnlineDot
 import dev.pxr0.fto.ui.components.FtoPillBadge
 import dev.pxr0.fto.ui.components.FtoPrimaryButton
 import dev.pxr0.fto.ui.components.FtoSecondaryButton
-import dev.pxr0.fto.ui.components.FtoSwitch
+import dev.pxr0.fto.ui.components.PrimaryBorderBrush
+import dev.pxr0.fto.ui.components.PrimaryFillBrush
 import dev.pxr0.fto.ui.theme.FontMono
 import dev.pxr0.fto.ui.theme.FontSatoshi
 import dev.pxr0.fto.ui.theme.FtoColors
@@ -118,7 +119,7 @@ fun PeersScreen(
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding()
-            .padding(bottom = 92.dp)
+            .padding(bottom = 76.dp)
     ) {
         PullToRefreshBox(
             isRefreshing = isRefreshing,
@@ -190,28 +191,51 @@ fun PeersScreen(
                             FtoDivider()
                         }
 
-                        items(peers, key = { it.id.ifBlank { it.fingerprint } }) { peer ->
+                        items(
+                            items = peers,
+                            key = { it.id.ifBlank { it.fingerprint } },
+                            contentType = { "peer" }
+                        ) { peer ->
                             val peerKey = peer.id.ifBlank { peer.fingerprint }
+                            val peerTarget = peer.id.ifBlank { peer.name }
                             val canExpand = peer.trusted || peer.trustState == "pending_outbound"
                             val expanded = canExpand && expandedPeerKey == peerKey
-                            CompactPeerRow(
-                                peer = peer,
-                                showAutoAccept = acceptPolicy != "trusted",
-                                expanded = expanded,
-                                onToggleExpand = {
+                            val handleToggle = remember(peerKey, canExpand, expanded) {
+                                {
                                     if (canExpand) {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         expandedPeerKey = if (expanded) null else peerKey
                                     }
-                                },
-                                onTrust = { onTrustPeer(peer.id.ifBlank { peer.name }, peer.name) },
-                                onSetAutoAccept = { onSetAutoAccept(peer.id.ifBlank { peer.name }, it) },
-                                onSetTrustTier = { onSetTrustTier(peer.id.ifBlank { peer.name }, it) },
-                                onRespondTrust = { onRespondTrust(peer.id.ifBlank { peer.name }, it) },
-                                onRemove = {
+                                }
+                            }
+                            val handleTrust = remember(peerTarget, peer.name, onTrustPeer) {
+                                { onTrustPeer(peerTarget, peer.name) }
+                            }
+                            val handleAutoAccept = remember(peerTarget, onSetAutoAccept) {
+                                { enabled: Boolean -> onSetAutoAccept(peerTarget, enabled) }
+                            }
+                            val handleTrustTier = remember(peerTarget, onSetTrustTier) {
+                                { tier: String -> onSetTrustTier(peerTarget, tier) }
+                            }
+                            val handleRespondTrust = remember(peerTarget, onRespondTrust) {
+                                { accept: Boolean -> onRespondTrust(peerTarget, accept) }
+                            }
+                            val handleRemove = remember(peerKey, peerTarget, onRemovePeer) {
+                                {
                                     if (expandedPeerKey == peerKey) expandedPeerKey = null
-                                    onRemovePeer(peer.id.ifBlank { peer.name })
-                                },
+                                    onRemovePeer(peerTarget)
+                                }
+                            }
+                            CompactPeerRow(
+                                peer = peer,
+                                showAutoAccept = acceptPolicy != "trusted",
+                                expanded = expanded,
+                                onToggleExpand = handleToggle,
+                                onTrust = handleTrust,
+                                onSetAutoAccept = handleAutoAccept,
+                                onSetTrustTier = handleTrustTier,
+                                onRespondTrust = handleRespondTrust,
+                                onRemove = handleRemove,
                                 modifier = Modifier.animateItem(
                                     fadeInSpec = tween(180, easing = FastOutSlowInEasing),
                                     placementSpec = spring(
@@ -231,7 +255,7 @@ fun PeersScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
             FtoPrimaryButton(
                 text = "Add peer",
@@ -242,6 +266,8 @@ fun PeersScreen(
         }
     }
 }
+
+private val PeerActionShape = RoundedCornerShape(10.dp)
 
 @Composable
 private fun CompactPeerRow(
@@ -256,19 +282,7 @@ private fun CompactPeerRow(
     onRemove: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val canExpand = peer.trusted || peer.trustState == "pending_outbound"
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && canExpand) 0.985f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
-        label = "peerRowScale"
-    )
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
-        label = "peerChevron"
-    )
 
     val subtitle = remember(peer.addrs, peer.fingerprint, peer.source, peer.online) {
         val primary = peer.addrs.firstOrNull() ?: shortHash(peer.fingerprint)
@@ -287,17 +301,9 @@ private fun CompactPeerRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 56.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
                 .then(
                     if (canExpand) {
-                        Modifier.clickable(
-                            interactionSource = interaction,
-                            indication = null,
-                            onClick = onToggleExpand
-                        )
+                        Modifier.clickable(onClick = onToggleExpand)
                     } else {
                         Modifier
                     }
@@ -335,11 +341,7 @@ private fun CompactPeerRow(
                         peer.trusted && (peer.trustTier == "trusted" || peer.autoAccept) -> "TRUSTED"
                         else -> ""
                     }
-                    AnimatedVisibility(
-                        visible = badgeText.isNotEmpty(),
-                        enter = fadeIn(tween(110)) + scaleIn(tween(110), initialScale = 0.85f),
-                        exit = fadeOut(tween(90))
-                    ) {
+                    if (badgeText.isNotEmpty()) {
                         FtoPillBadge(text = badgeText, active = peer.trusted)
                     }
                 }
@@ -356,16 +358,42 @@ private fun CompactPeerRow(
 
             if (peer.trustState == "pending_inbound") {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FtoPrimaryButton(
-                        text = "Accept",
-                        onClick = { onRespondTrust(true) },
-                        height = 34.dp
-                    )
-                    FtoSecondaryButton(
-                        text = "Decline",
-                        onClick = { onRespondTrust(false) },
-                        height = 34.dp
-                    )
+                    Box(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .background(PrimaryFillBrush, PeerActionShape)
+                            .border(1.dp, PrimaryBorderBrush, PeerActionShape)
+                            .clickable { onRespondTrust(true) }
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Accept",
+                            fontFamily = FontSatoshi,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = FtoColors.AccentInk,
+                            maxLines = 1
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .background(FtoColors.Surface2, PeerActionShape)
+                            .border(1.dp, FtoColors.LineStrong, PeerActionShape)
+                            .clickable { onRespondTrust(false) }
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Decline",
+                            fontFamily = FontSatoshi,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            color = FtoColors.Ink,
+                            maxLines = 1
+                        )
+                    }
                 }
             } else if (peer.trusted || peer.trustState == "pending_outbound") {
                 Box(
@@ -380,16 +408,29 @@ private fun CompactPeerRow(
                         tint = FtoColors.Muted,
                         modifier = Modifier
                             .size(18.dp)
-                            .graphicsLayer { rotationZ = chevronRotation }
+                            .graphicsLayer { rotationZ = if (expanded) 180f else 0f }
                     )
                 }
             } else {
-                FtoSecondaryButton(
-                    text = "Trust",
-                    onClick = onTrust,
-                    modifier = Modifier.minimumInteractiveComponentSize(),
-                    height = 36.dp
-                )
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .height(36.dp)
+                        .background(FtoColors.Surface2, PeerActionShape)
+                        .border(1.dp, FtoColors.LineStrong, PeerActionShape)
+                        .clickable(onClick = onTrust)
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Trust",
+                        fontFamily = FontSatoshi,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp,
+                        color = FtoColors.Ink,
+                        maxLines = 1
+                    )
+                }
             }
         }
 
