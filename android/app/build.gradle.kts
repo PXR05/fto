@@ -177,12 +177,34 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }
 
-val hasGoogleServicesJson = listOf(
-    "google-services.json",
+val gmsDebugGoogleServicesCandidates = listOf(
+    "src/gms/debug/google-services.json",
+    "src/debug/gms/google-services.json",
     "src/gms/google-services.json",
-    "src/gmsRelease/google-services.json",
+    "src/debug/google-services.json",
     "src/gmsDebug/google-services.json",
-).any { file(it).exists() }
-if (hasGoogleServicesJson) {
+    "google-services.json",
+)
+val gmsReleaseGoogleServicesCandidates = listOf(
+    "src/gms/release/google-services.json",
+    "src/release/gms/google-services.json",
+    "src/gms/google-services.json",
+    "src/release/google-services.json",
+    "src/gmsRelease/google-services.json",
+    "google-services.json",
+)
+val hasGmsDebugGoogleServices = gmsDebugGoogleServicesCandidates.any { file(it).exists() }
+val hasGmsReleaseGoogleServices = gmsReleaseGoogleServicesCandidates.any { file(it).exists() }
+
+if (hasGmsDebugGoogleServices || hasGmsReleaseGoogleServices) {
     apply(plugin = "com.google.gms.google-services")
+    tasks.configureEach {
+        if (name.startsWith("process") && name.endsWith("GoogleServices")) {
+            enabled = when (name) {
+                "processGmsDebugGoogleServices" -> hasGmsDebugGoogleServices
+                "processGmsReleaseGoogleServices" -> hasGmsReleaseGoogleServices
+                else -> false
+            }
+        }
+    }
 }
