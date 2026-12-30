@@ -51,7 +51,7 @@ class FtoTransferService : Service() {
         nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureChannels()
         acquireMulticastLock()
-        startAsForeground(buildIdleNotification("Starting transfer service"), preferConnectedDevice = false)
+        startAsForeground(buildIdleNotification("Starting transfer service", channelId = CHANNEL_LISTENER), preferConnectedDevice = false)
         registerSsidWatcher()
         observeTransfers()
     }
@@ -61,7 +61,7 @@ class FtoTransferService : Service() {
                 listenerMode = true
                 wakeupMode = false
                 startAsForeground(
-                    buildIdleNotification(listenerSubtitle()),
+                    buildIdleNotification(listenerSubtitle(), channelId = CHANNEL_LISTENER),
                     preferConnectedDevice = true
                 )
             }
@@ -71,7 +71,7 @@ class FtoTransferService : Service() {
             ACTION_WAKEUP -> {
                 wakeupMode = true
                 startAsForeground(
-                    buildIdleNotification("Checking for incoming transfers"),
+                    buildIdleNotification("Checking for incoming transfers", channelId = CHANNEL_LISTENER),
                     preferConnectedDevice = true
                 )
             }
@@ -157,13 +157,13 @@ class FtoTransferService : Service() {
                     listenerMode -> {
                         nm.notify(
                             TRANSFER_NOTIFICATION_ID,
-                            buildIdleNotification(listenerSubtitle())
+                            buildIdleNotification(listenerSubtitle(), channelId = CHANNEL_LISTENER)
                         )
                     }
                     wakeupMode -> {
                         nm.notify(
                             TRANSFER_NOTIFICATION_ID,
-                            buildIdleNotification("Waiting for wake transfer")
+                            buildIdleNotification("Waiting for wake transfer", channelId = CHANNEL_LISTENER)
                         )
                     }
                     else -> {
@@ -197,7 +197,7 @@ class FtoTransferService : Service() {
             override fun onLost(network: Network) {
                 onTrustedWifi = FtoRepository.get(applicationContext).trustedSsids.value.isEmpty()
                 if (listenerMode) {
-                    nm.notify(TRANSFER_NOTIFICATION_ID, buildIdleNotification(listenerSubtitle()))
+                    nm.notify(TRANSFER_NOTIFICATION_ID, buildIdleNotification(listenerSubtitle(), channelId = CHANNEL_LISTENER))
                 }
             }
         }
@@ -233,7 +233,7 @@ class FtoTransferService : Service() {
         val matched = rawSsid.isNotBlank() && allow.any { it.equals(rawSsid, ignoreCase = true) }
         onTrustedWifi = matched
         if (listenerMode) {
-            nm.notify(TRANSFER_NOTIFICATION_ID, buildIdleNotification(listenerSubtitle()))
+            nm.notify(TRANSFER_NOTIFICATION_ID, buildIdleNotification(listenerSubtitle(), channelId = CHANNEL_LISTENER))
         }
     }
     private fun startAsForeground(notification: Notification, preferConnectedDevice: Boolean) {
@@ -287,8 +287,12 @@ class FtoTransferService : Service() {
             .addAction(0, "Cancel", cancelIntent)
             .build()
     }
-    private fun buildIdleNotification(text: String, cancelId: String? = null): Notification {
-        val builder = NotificationCompat.Builder(this, CHANNEL_TRANSFERS)
+    private fun buildIdleNotification(
+        text: String,
+        cancelId: String? = null,
+        channelId: String = CHANNEL_TRANSFERS
+    ): Notification {
+        val builder = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("fto")
             .setContentText(text)
@@ -372,6 +376,7 @@ class FtoTransferService : Service() {
     companion object {
         private const val TAG = "FtoTransferService"
         private const val CHANNEL_TRANSFERS = "fto_transfers"
+        private const val CHANNEL_LISTENER = "fto_listener"
         private const val CHANNEL_INBOX = "fto_inbox"
         private const val CHANNEL_COMPLETE = "fto_complete_v2"
         private const val CHANNEL_TRUST = "fto_trust"
@@ -451,6 +456,11 @@ class FtoTransferService : Service() {
         fun ensureChannelsFor(nm: NotificationManager) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_TRANSFERS, "Active transfers", NotificationManager.IMPORTANCE_LOW)
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_LISTENER, "Background listener", NotificationManager.IMPORTANCE_MIN).apply {
+                    setShowBadge(false)
+                }
             )
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_INBOX, "Incoming transfers", NotificationManager.IMPORTANCE_HIGH)

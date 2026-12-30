@@ -220,11 +220,7 @@ class FtoRepository private constructor(private val context: Context) {
                 context = context,
                 beaconHexProvider = { runCatching { eng.currentBLEBeaconHex() }.getOrDefault("") },
                 beaconMatcher = { hex -> runCatching { eng.matchBLEBeacon(hex) }.getOrDefault("") },
-                onPeerMatched = { peerFp ->
-                    if (peerFp.isNotBlank()) {
-                        _notice.value = "Nearby peer detected via BLE"
-                    }
-                }
+                onPeerMatched = {}
             )
         }
     }
