@@ -12,20 +12,27 @@ import (
 )
 
 func TestBirthdayPacketAuth(t *testing.T) {
-	tag := birthdayTag("secret-token-123")
-	syn := buildBirthdayPacket(birthdayTypeSYN, tag)
-	ack := buildBirthdayPacket(birthdayTypeACK, tag)
+	hostTag := birthdayTag("secret-token-123", true)
+	recvTag := birthdayTag("secret-token-123", false)
+	syn := buildBirthdayPacket(birthdayTypeSYN, hostTag)
+	ack := buildBirthdayPacket(birthdayTypeACK, recvTag)
 
-	if typ, ok := verifyBirthdayPacket(syn, tag); !ok || typ != birthdayTypeSYN {
+	if typ, ok := verifyBirthdayPacket(syn, hostTag); !ok || typ != birthdayTypeSYN {
 		t.Fatalf("expected valid SYN, got typ=%d ok=%v", typ, ok)
 	}
-	if typ, ok := verifyBirthdayPacket(ack, tag); !ok || typ != birthdayTypeACK {
+	if typ, ok := verifyBirthdayPacket(ack, recvTag); !ok || typ != birthdayTypeACK {
 		t.Fatalf("expected valid ACK, got typ=%d ok=%v", typ, ok)
 	}
-	if _, ok := verifyBirthdayPacket(syn, birthdayTag("wrong-token")); ok {
+	if _, ok := verifyBirthdayPacket(syn, recvTag); ok {
+		t.Fatal("expected host-tagged packet to be rejected by receiver tag")
+	}
+	if _, ok := verifyBirthdayPacket(ack, hostTag); ok {
+		t.Fatal("expected receiver-tagged packet to be rejected by host tag")
+	}
+	if _, ok := verifyBirthdayPacket(syn, birthdayTag("wrong-token", true)); ok {
 		t.Fatal("expected wrong token to be rejected")
 	}
-	if _, ok := verifyBirthdayPacket([]byte("FTOB"), tag); ok {
+	if _, ok := verifyBirthdayPacket([]byte("FTOB"), hostTag); ok {
 		t.Fatal("expected short packet to be rejected")
 	}
 }
@@ -99,18 +106,22 @@ func TestBirthdayPunchStrideAndQUICHandshake(t *testing.T) {
 		t.Fatalf("recv identity: %v", err)
 	}
 
-	hostConnCh := make(chan *net.UDPConn, 1)
+	type hostRes struct {
+		conn   *net.UDPConn
+		remote *net.UDPAddr
+	}
+	hostResCh := make(chan hostRes, 1)
 	hostErrCh := make(chan error, 1)
 	recvReady := make(chan *net.UDPAddr, 1)
 
 	go func() {
 		peerAddr := <-recvReady
-		c, _, err := birthdayPunch(ctx, true, token, peerAddr, opts)
+		c, r, err := birthdayPunch(ctx, true, token, peerAddr, opts)
 		if err != nil {
 			hostErrCh <- err
 			return
 		}
-		hostConnCh <- c
+		hostResCh <- hostRes{conn: c, remote: r}
 	}()
 
 	dummyRecv, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
@@ -129,11 +140,21 @@ func TestBirthdayPunchStrideAndQUICHandshake(t *testing.T) {
 	defer recvConn.Close()
 
 	var hostConn *net.UDPConn
+	var hostRemote *net.UDPAddr
 	select {
-	case hostConn = <-hostConnCh:
+	case hr := <-hostResCh:
+		hostConn = hr.conn
+		hostRemote = hr.remote
 		defer hostConn.Close()
 	case err := <-hostErrCh:
 		t.Fatalf("host birthdayPunch failed: %v", err)
+	}
+
+	if got, want := hostConn.LocalAddr().(*net.UDPAddr).Port, recvRemote.Port; got != want {
+		t.Fatalf("pair mismatch: host local port %d != recv remote port %d", got, want)
+	}
+	if got, want := recvConn.LocalAddr().(*net.UDPAddr).Port, hostRemote.Port; got != want {
+		t.Fatalf("pair mismatch: recv local port %d != host remote port %d", got, want)
 	}
 
 	hostPC := newFilteredPacketConn(hostConn)
@@ -185,7 +206,8 @@ func TestBirthdayPunchDeterministicConeAndSymmetric(t *testing.T) {
 	defer cancel()
 
 	token := "cone-sym-token"
-	tag := birthdayTag(token)
+	hostTag := birthdayTag(token, true)
+	recvTag := birthdayTag(token, false)
 
 	coneSock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
 	if err != nil {
@@ -225,10 +247,10 @@ func TestBirthdayPunchDeterministicConeAndSymmetric(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cone read SYN: %v", err)
 	}
-	if typ, ok := verifyBirthdayPacket(buf[:n], tag); !ok || typ != birthdayTypeSYN {
+	if typ, ok := verifyBirthdayPacket(buf[:n], hostTag); !ok || typ != birthdayTypeSYN {
 		t.Fatalf("expected valid SYN, got typ=%d ok=%v", typ, ok)
 	}
-	_, _ = coneSock.WriteToUDP(buildBirthdayPacket(birthdayTypeACK, tag), src)
+	_, _ = coneSock.WriteToUDP(buildBirthdayPacket(birthdayTypeACK, recvTag), src)
 
 	res := <-hostDone
 	if res.err != nil {

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/ice/v4"
@@ -54,9 +55,13 @@ func defaultBirthdayOpts(timeout time.Duration) birthdayOpts {
 	}
 }
 
-func birthdayTag(token string) []byte {
+func birthdayTag(token string, fromHost bool) []byte {
 	mac := hmac.New(sha256.New, []byte(token))
-	_, _ = mac.Write([]byte("fto-bday-v1"))
+	if fromHost {
+		_, _ = mac.Write([]byte("fto-bday-v1-host"))
+	} else {
+		_, _ = mac.Write([]byte("fto-bday-v1-recv"))
+	}
 	return mac.Sum(nil)[:15]
 }
 
@@ -165,9 +170,10 @@ func birthdayPunch(ctx context.Context, isHost bool, token string, peerAddr *net
 		sockets = append(sockets, c)
 	}
 
-	tag := birthdayTag(token)
-	synPkt := buildBirthdayPacket(birthdayTypeSYN, tag)
-	ackPkt := buildBirthdayPacket(birthdayTypeACK, tag)
+	sendTag := birthdayTag(token, isHost)
+	expectTag := birthdayTag(token, !isHost)
+	synPkt := buildBirthdayPacket(birthdayTypeSYN, sendTag)
+	ackPkt := buildBirthdayPacket(birthdayTypeACK, sendTag)
 
 	type winResult struct {
 		idx    int
@@ -175,6 +181,7 @@ func birthdayPunch(ctx context.Context, isHost bool, token string, peerAddr *net
 		remote *net.UDPAddr
 	}
 	winCh := make(chan winResult, 1)
+	var won atomic.Bool
 
 	var wg sync.WaitGroup
 	for i, s := range sockets {
@@ -195,26 +202,32 @@ func birthdayPunch(ctx context.Context, isHost bool, token string, peerAddr *net
 					}
 					return
 				}
-				pktType, ok := verifyBirthdayPacket(buf[:n], tag)
+				pktType, ok := verifyBirthdayPacket(buf[:n], expectTag)
 				if !ok {
 					continue
 				}
+				if isHost {
+					if !won.CompareAndSwap(false, true) {
+						return
+					}
+					winCh <- winResult{idx: idx, conn: conn, remote: src}
+					for k := range 3 {
+						_, _ = conn.WriteToUDP(ackPkt, src)
+						if k < 2 {
+							time.Sleep(15 * time.Millisecond)
+						}
+					}
+					return
+				}
 				switch pktType {
 				case birthdayTypeSYN:
-					for range 3 {
-						_, _ = conn.WriteToUDP(ackPkt, src)
-						time.Sleep(15 * time.Millisecond)
-					}
+					_, _ = conn.WriteToUDP(ackPkt, src)
+					continue
 				case birthdayTypeACK:
-					for range 2 {
-						_, _ = conn.WriteToUDP(ackPkt, src)
-						time.Sleep(10 * time.Millisecond)
+					if !won.CompareAndSwap(false, true) {
+						return
 					}
-				}
-				select {
-				case winCh <- winResult{idx: idx, conn: conn, remote: src}:
-					return
-				default:
+					winCh <- winResult{idx: idx, conn: conn, remote: src}
 					return
 				}
 			}
