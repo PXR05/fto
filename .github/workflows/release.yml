@@ -387,16 +387,16 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew testGmsDebugUnitTest testFossDebugUnitTest assembleGmsRelease \
+          ./gradlew testGmsDebugUnitTest testFossDebugUnitTest assembleFossRelease \
             -PftoVersionName="${{ needs.build.outputs.version }}" \
             --no-daemon
 
       - name: Stage Android APKs
         run: |
           mkdir -p dist
-          APK_DIR="android/app/build/outputs/apk/gms/release"
+          APK_DIR="android/app/build/outputs/apk/foss/release"
           for abi in arm64-v8a armeabi-v7a x86_64 universal; do
-            SRC="${APK_DIR}/app-gms-${abi}-release.apk"
+            SRC="${APK_DIR}/app-foss-${abi}-release.apk"
             if [ ! -f "$SRC" ]; then
               echo "Expected APK not found: $SRC" >&2
               ls -la "$APK_DIR" >&2
@@ -411,6 +411,30 @@ jobs:
           name: dist-android
           path: dist/fto-android-*.apk
           if-no-files-found: error
+
+      - name: Build Android Play Store AAB
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_PATH" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            ./gradlew bundleGmsRelease \
+              -PftoVersionName="${{ needs.build.outputs.version }}" \
+              --no-daemon
+            mkdir -p ../dist-play
+            cp app/build/outputs/bundle/gmsRelease/app-gms-release.aab ../dist-play/fto-android-play.aab
+          else
+            echo "Release keystore not configured; skipping Play Store AAB build."
+          fi
+
+      - name: Upload Android Play Store AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-android-play
+          path: dist-play/fto-android-play.aab
+          if-no-files-found: ignore
 
   publish:
     runs-on: ubuntu-latest

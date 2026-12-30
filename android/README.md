@@ -8,9 +8,14 @@ Download `fto-android-universal.apk` from [Releases](https://github.com/PXR05/ft
 
 After installing, you can update from inside the app by opening Settings and tapping Check update.
 
+## Variants
+
+- **`foss` (GitHub APKs)**: Built without Firebase/GMS. Includes the built-in GitHub Releases updater (`REQUEST_INSTALL_PACKAGES`) and UnifiedPush support.
+- **`gms` (Google Play Store `.aab`)**: Play-compliant build using Firebase Cloud Messaging (with UnifiedPush fallback). Excludes the in-app self-updater and `REQUEST_INSTALL_PACKAGES`, and packages uncompressed 16 KB-aligned native libraries for App Bundle delivery.
+
 ## Permissions
 
-The app asks for Camera access when scanning transfer or pairing QR codes, and Notification permission on Android 13+ so active transfers stay visible in the shade. Install unknown apps will be needed when you install an in-app update.
+The app asks for Camera access when scanning transfer or pairing QR codes, and Notification permission on Android 13+ so active transfers stay visible in the shade. Install unknown apps (`REQUEST_INSTALL_PACKAGES`) is requested only by the `foss` APK build when installing an in-app update.
 
 ## Build from Source
 
@@ -32,17 +37,19 @@ gomobile bind \
   ./mobile
 ```
 
-Then run unit tests and build the release APK (`gms` is the default release flavor with FCM first and UnifiedPush fallback):
+Then run unit tests and build the target variant:
 
 ```bash
 cd android
-./gradlew testGmsDebugUnitTest testFossDebugUnitTest assembleGmsRelease
-# Or for the Firebase-free self-build:
-./gradlew testFossDebugUnitTest assembleFossRelease
+# GitHub release APKs (foss flavor, with built-in updater):
+./gradlew testFossDebugUnitTest testGmsDebugUnitTest assembleFossRelease
+
+# Google Play Store App Bundle (gms flavor, no self-updater; separate invocation required):
+./gradlew bundleGmsRelease
 ```
 
 To enable FCM in `gms` builds, place `google-services.json` in `android/app/src/gms/`. Without it, the build still succeeds and automatically falls back to UnifiedPush at runtime.
 
 ## Release Signing
 
-When no release keystore is configured, `assembleGmsRelease` / `assembleFossRelease` fall back to debug signing so local and CI APKs can still be installed right away. To sign with your own keystore, set `ANDROID_KEYSTORE_PATH` (or `ANDROID_KEYSTORE_BASE64` in GitHub Actions), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`.
+When no release keystore is configured, `assembleFossRelease` / `assembleGmsRelease` fall back to debug signing so local APKs can still be installed right away. `bundleGmsRelease` requires a release keystore and fails fast if one is not configured. Set `ANDROID_KEYSTORE_PATH` (or `ANDROID_KEYSTORE_BASE64` in GitHub Actions), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` (or place them in `android/keystore.properties`, which is gitignored).

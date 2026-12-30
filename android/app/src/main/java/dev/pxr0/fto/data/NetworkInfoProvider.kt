@@ -8,20 +8,35 @@ import android.net.NetworkRequest
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
 class NetworkInfoProvider(
     context: Context,
     private val onInterfacesChanged: (String) -> Unit
 ) {
     private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val trackedNetworks = ConcurrentHashMap.newKeySet<Network>()
     private var registered = false
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = pushSnapshot()
-        override fun onLost(network: Network) = pushSnapshot()
-        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = pushSnapshot()
-        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = pushSnapshot()
+        override fun onAvailable(network: Network) {
+            trackedNetworks.add(network)
+            pushSnapshot()
+        }
+        override fun onLost(network: Network) {
+            trackedNetworks.remove(network)
+            pushSnapshot()
+        }
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            trackedNetworks.add(network)
+            pushSnapshot()
+        }
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            trackedNetworks.add(network)
+            pushSnapshot()
+        }
     }
     fun start() {
         if (registered) return
+        runCatching { cm.activeNetwork?.let { trackedNetworks.add(it) } }
         val req = NetworkRequest.Builder()
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
@@ -34,6 +49,7 @@ class NetworkInfoProvider(
     fun stop() {
         if (!registered) return
         runCatching { cm.unregisterNetworkCallback(callback) }
+        trackedNetworks.clear()
         registered = false
     }
     fun pushSnapshot() {
@@ -43,7 +59,9 @@ class NetworkInfoProvider(
     fun collectInterfaces(): List<LocalInterfaceInfo> {
         val out = ArrayList<LocalInterfaceInfo>()
         val seen = HashSet<String>()
-        val networks = runCatching { cm.allNetworks }.getOrNull().orEmpty()
+        val networks = trackedNetworks.toList().ifEmpty {
+            listOfNotNull(runCatching { cm.activeNetwork }.getOrNull())
+        }
         for (net in networks) {
             val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull() ?: continue
             val isWifiOrEth = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||

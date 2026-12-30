@@ -8,9 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import dev.pxr0.fto.data.FtoRepository
-import dev.pxr0.fto.util.openSafeWebUrl
-import dev.pxr0.fto.util.openSavedTransfer
-import dev.pxr0.fto.util.shareSavedTransfer
 
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -19,16 +16,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         when (action) {
-            ACTION_OPEN_FILE -> {
-                val savedPath = intent.getStringExtra(EXTRA_SAVED_PATH).orEmpty()
-                val fileName = intent.getStringExtra(EXTRA_FILE_NAME).orEmpty()
-                openSavedTransfer(context, savedPath, fileName)
-            }
-            ACTION_SHARE_FILE -> {
-                val savedPath = intent.getStringExtra(EXTRA_SAVED_PATH).orEmpty()
-                val fileName = intent.getStringExtra(EXTRA_FILE_NAME).orEmpty()
-                shareSavedTransfer(context, savedPath, fileName)
-            }
             ACTION_COPY_TEXT -> {
                 val text = intent.getStringExtra(EXTRA_TEXT_CONTENT).orEmpty()
                 if (text.isNotEmpty()) {
@@ -36,10 +23,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     cm.setPrimaryClip(ClipData.newPlainText("FTO", text))
                     Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
                 }
-            }
-            ACTION_OPEN_URL -> {
-                val url = intent.getStringExtra(EXTRA_TEXT_CONTENT).orEmpty()
-                openSafeWebUrl(context, url)
             }
             ACTION_ACCEPT_TRUST -> {
                 val peerId = intent.getStringExtra(EXTRA_PEER_ID).orEmpty()

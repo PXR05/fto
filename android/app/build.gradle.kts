@@ -6,6 +6,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val isBundleTask = gradle.startParameter.taskNames.any {
+    it.contains("bundle", ignoreCase = true)
+}
+
 val resolvedVersionName = (project.findProperty("ftoVersionName") as String?)
     ?.trim()
     ?.removePrefix("v")
@@ -57,9 +61,14 @@ android {
         applicationId = "dev.pxr0.fto"
         minSdk = 26
         targetSdk = 36
-        versionCode = resolvedVersionCode * 10
+        versionCode = resolvedVersionCode * 10 + (if (isBundleTask) 4 else 0)
         versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        if (isBundleTask) {
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            }
+        }
     }
 
     flavorDimensions += "distribution"
@@ -67,19 +76,23 @@ android {
         create("foss") {
             dimension = "distribution"
             buildConfigField("boolean", "ENABLE_FCM", "false")
+            buildConfigField("boolean", "ENABLE_SELF_UPDATE", "true")
         }
         create("gms") {
             dimension = "distribution"
             buildConfigField("boolean", "ENABLE_FCM", "true")
+            buildConfigField("boolean", "ENABLE_SELF_UPDATE", "false")
         }
     }
 
     splits {
         abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64")
-            isUniversalApk = true
+            isEnable = !isBundleTask
+            if (!isBundleTask) {
+                reset()
+                include("arm64-v8a", "armeabi-v7a", "x86_64")
+                isUniversalApk = true
+            }
         }
     }
 
@@ -127,7 +140,7 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            useLegacyPackaging = !isBundleTask
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -140,10 +153,22 @@ android {
 
 androidComponents {
     onVariants { variant ->
-        variant.outputs.forEach { output ->
-            val abiName = output.filters.find { it.filterType == FilterConfiguration.FilterType.ABI }?.identifier
-            val abiOffset = abiVersionOffsets[abiName] ?: 0
-            output.versionCode.set(resolvedVersionCode * 10 + abiOffset)
+        if (!isBundleTask) {
+            variant.outputs.forEach { output ->
+                val abiName = output.filters.find { it.filterType == FilterConfiguration.FilterType.ABI }?.identifier
+                val abiOffset = abiVersionOffsets[abiName] ?: 0
+                output.versionCode.set(resolvedVersionCode * 10 + abiOffset)
+            }
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name.startsWith("bundle") && name.endsWith("Release")) {
+        doFirst {
+            require(hasReleaseKeystore) {
+                "Release keystore is required for $name. Configure ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD (or android/keystore.properties)."
+            }
         }
     }
 }

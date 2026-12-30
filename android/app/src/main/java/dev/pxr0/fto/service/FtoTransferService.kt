@@ -32,16 +32,19 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 class FtoTransferService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var multicastLock: WifiManager.MulticastLock? = null
     private var ssidCallback: ConnectivityManager.NetworkCallback? = null
+    private val listenerMode = MutableStateFlow(false)
+    private val wakeupMode = MutableStateFlow(false)
     @Volatile
-    private var listenerMode = false
+    private var observing = false
     @Volatile
-    private var wakeupMode = false
+    private var isForeground = false
     @Volatile
     private var onTrustedWifi = true
     private lateinit var nm: NotificationManager
@@ -51,51 +54,75 @@ class FtoTransferService : Service() {
         nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ensureChannels()
         acquireMulticastLock()
-        startAsForeground(buildIdleNotification("Starting transfer service", channelId = CHANNEL_LISTENER), preferConnectedDevice = false)
         registerSsidWatcher()
-        observeTransfers()
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START_LISTENER -> {
-                listenerMode = true
-                wakeupMode = false
+                listenerMode.value = true
+                wakeupMode.value = false
                 startAsForeground(
                     buildIdleNotification(listenerSubtitle(), channelId = CHANNEL_LISTENER),
                     preferConnectedDevice = true
                 )
             }
-            ACTION_STOP_LISTENER -> {
-                listenerMode = false
-            }
             ACTION_WAKEUP -> {
-                wakeupMode = true
+                wakeupMode.value = true
                 startAsForeground(
                     buildIdleNotification("Checking for incoming transfers", channelId = CHANNEL_LISTENER),
                     preferConnectedDevice = true
                 )
             }
-            ACTION_CANCEL_TRANSFER -> {
-                val id = intent.getStringExtra(EXTRA_TRANSFER_ID).orEmpty()
-                if (id.isNotEmpty()) {
-                    FtoRepository.get(applicationContext).cancelTransfer(id)
+            ACTION_STOP_LISTENER -> {
+                listenerMode.value = false
+                if (!isForeground) {
+                    val repo = FtoRepository.get(applicationContext)
+                    val busy = repo.transfers.value.values.any { it.isActive } ||
+                        repo.inbox.value.isNotEmpty() ||
+                        repo.oneOffSession.value != null ||
+                        wakeupMode.value
+                    if (!busy) {
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    startAsForeground(
+                        buildIdleNotification("Starting transfer service", channelId = CHANNEL_TRANSFERS),
+                        preferConnectedDevice = false
+                    )
                 }
             }
-            ACTION_ACCEPT_INBOX -> {
-                val id = intent.getStringExtra(EXTRA_INBOX_ID).orEmpty()
-                if (id.isNotEmpty()) {
-                    FtoRepository.get(applicationContext).respondInbox(id, true)
-                    nm.cancel(INBOX_NOTIFICATION_ID)
+            else -> {
+                if (!isForeground) {
+                    startAsForeground(
+                        buildIdleNotification("Starting transfer service", channelId = CHANNEL_TRANSFERS),
+                        preferConnectedDevice = false
+                    )
                 }
-            }
-            ACTION_REJECT_INBOX -> {
-                val id = intent.getStringExtra(EXTRA_INBOX_ID).orEmpty()
-                if (id.isNotEmpty()) {
-                    FtoRepository.get(applicationContext).respondInbox(id, false)
-                    nm.cancel(INBOX_NOTIFICATION_ID)
+                when (intent?.action) {
+                    ACTION_CANCEL_TRANSFER -> {
+                        val id = intent.getStringExtra(EXTRA_TRANSFER_ID).orEmpty()
+                        if (id.isNotEmpty()) {
+                            FtoRepository.get(applicationContext).cancelTransfer(id)
+                        }
+                    }
+                    ACTION_ACCEPT_INBOX -> {
+                        val id = intent.getStringExtra(EXTRA_INBOX_ID).orEmpty()
+                        if (id.isNotEmpty()) {
+                            FtoRepository.get(applicationContext).respondInbox(id, true)
+                            nm.cancel(INBOX_NOTIFICATION_ID)
+                        }
+                    }
+                    ACTION_REJECT_INBOX -> {
+                        val id = intent.getStringExtra(EXTRA_INBOX_ID).orEmpty()
+                        if (id.isNotEmpty()) {
+                            FtoRepository.get(applicationContext).respondInbox(id, false)
+                            nm.cancel(INBOX_NOTIFICATION_ID)
+                        }
+                    }
                 }
             }
         }
+        ensureObserving()
         return START_NOT_STICKY
     }
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -103,12 +130,26 @@ class FtoTransferService : Service() {
     }
     override fun onDestroy() {
         isRunning = false
+        isForeground = false
+        observing = false
         unregisterSsidWatcher()
         scope.cancel()
         releaseMulticastLock()
         super.onDestroy()
     }
     override fun onBind(intent: Intent?): IBinder? = null
+    private fun ensureObserving() {
+        if (observing) return
+        observing = true
+        observeTransfers()
+    }
+    private data class ServiceSnapshot(
+        val activeTransfers: List<TransferProgress>,
+        val inbox: List<InboxItem>,
+        val oneOff: dev.pxr0.fto.data.OneOffSessionState?,
+        val listener: Boolean,
+        val wakeup: Boolean
+    )
     private fun observeTransfers() {
         val repo = FtoRepository.get(applicationContext)
         scope.launch {
@@ -118,10 +159,18 @@ class FtoTransferService : Service() {
             combine(
                 repo.transfers,
                 repo.inbox,
-                repo.oneOffSession
-            ) { transfers, inbox, oneOff ->
-                Triple(transfers.values.filter { it.isActive }, inbox, oneOff)
-            }.collect { (activeTransfers, inbox, oneOff) ->
+                repo.oneOffSession,
+                listenerMode,
+                wakeupMode
+            ) { transfers, inbox, oneOff, listener, wakeup ->
+                ServiceSnapshot(
+                    activeTransfers = transfers.values.filter { it.isActive },
+                    inbox = inbox,
+                    oneOff = oneOff,
+                    listener = listener,
+                    wakeup = wakeup
+                )
+            }.collect { (activeTransfers, inbox, oneOff, listener, wakeup) ->
                 val inboxId = inbox.firstOrNull()?.id.orEmpty()
                 if (inboxId != lastInboxId) {
                     lastInboxId = inboxId
@@ -154,13 +203,13 @@ class FtoTransferService : Service() {
                             buildIdleNotification("Incoming file from ${inbox.first().peerName}")
                         )
                     }
-                    listenerMode -> {
+                    listener -> {
                         nm.notify(
                             TRANSFER_NOTIFICATION_ID,
                             buildIdleNotification(listenerSubtitle(), channelId = CHANNEL_LISTENER)
                         )
                     }
-                    wakeupMode -> {
+                    wakeup -> {
                         nm.notify(
                             TRANSFER_NOTIFICATION_ID,
                             buildIdleNotification("Waiting for wake transfer", channelId = CHANNEL_LISTENER)
@@ -168,6 +217,8 @@ class FtoTransferService : Service() {
                     }
                     else -> {
                         stopForeground(STOP_FOREGROUND_REMOVE)
+                        nm.cancel(TRANSFER_NOTIFICATION_ID)
+                        isForeground = false
                         stopSelf()
                     }
                 }
@@ -196,7 +247,7 @@ class FtoTransferService : Service() {
             }
             override fun onLost(network: Network) {
                 onTrustedWifi = FtoRepository.get(applicationContext).trustedSsids.value.isEmpty()
-                if (listenerMode) {
+                if (listenerMode.value) {
                     nm.notify(TRANSFER_NOTIFICATION_ID, buildIdleNotification(listenerSubtitle(), channelId = CHANNEL_LISTENER))
                 }
             }
@@ -232,7 +283,7 @@ class FtoTransferService : Service() {
         val rawSsid = wifiInfo?.ssid?.trim()?.removePrefix("\"")?.removeSuffix("\"").orEmpty()
         val matched = rawSsid.isNotBlank() && allow.any { it.equals(rawSsid, ignoreCase = true) }
         onTrustedWifi = matched
-        if (listenerMode) {
+        if (listenerMode.value) {
             nm.notify(TRANSFER_NOTIFICATION_ID, buildIdleNotification(listenerSubtitle(), channelId = CHANNEL_LISTENER))
         }
     }
@@ -248,6 +299,7 @@ class FtoTransferService : Service() {
             } else {
                 startForeground(TRANSFER_NOTIFICATION_ID, notification)
             }
+            isForeground = true
         }.onFailure {
             Log.w(TAG, "startForeground failed; posting fallback notification", it)
             showWakeupFallbackNotification(applicationContext)
@@ -500,13 +552,14 @@ class FtoTransferService : Service() {
 
                 when {
                     tp.payloadType == "url" && isSafeWebUrl(tp.textContent) -> {
-                        val openUrlIntent = PendingIntent.getBroadcast(
+                        val openUrlIntent = PendingIntent.getActivity(
                             context,
                             notifId + 1,
-                            Intent(context, NotificationActionReceiver::class.java).apply {
+                            Intent(context, NotificationLaunchActivity::class.java).apply {
                                 action = NotificationActionReceiver.ACTION_OPEN_URL
                                 putExtra(NotificationActionReceiver.EXTRA_TEXT_CONTENT, tp.textContent)
                                 putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                             },
                             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                         )
@@ -537,25 +590,27 @@ class FtoTransferService : Service() {
                         builder.addAction(0, "Copy", copyIntent)
                     }
                     tp.savedPath.isNotBlank() -> {
-                        val openIntent = PendingIntent.getBroadcast(
+                        val openIntent = PendingIntent.getActivity(
                             context,
                             notifId + 1,
-                            Intent(context, NotificationActionReceiver::class.java).apply {
+                            Intent(context, NotificationLaunchActivity::class.java).apply {
                                 action = NotificationActionReceiver.ACTION_OPEN_FILE
                                 putExtra(NotificationActionReceiver.EXTRA_SAVED_PATH, tp.savedPath)
                                 putExtra(NotificationActionReceiver.EXTRA_FILE_NAME, tp.fileName)
                                 putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                             },
                             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                         )
-                        val shareIntent = PendingIntent.getBroadcast(
+                        val shareIntent = PendingIntent.getActivity(
                             context,
                             notifId + 2,
-                            Intent(context, NotificationActionReceiver::class.java).apply {
+                            Intent(context, NotificationLaunchActivity::class.java).apply {
                                 action = NotificationActionReceiver.ACTION_SHARE_FILE
                                 putExtra(NotificationActionReceiver.EXTRA_SAVED_PATH, tp.savedPath)
                                 putExtra(NotificationActionReceiver.EXTRA_FILE_NAME, tp.fileName)
                                 putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                             },
                             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                         )

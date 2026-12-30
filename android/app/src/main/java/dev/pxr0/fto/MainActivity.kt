@@ -2,9 +2,11 @@ package dev.pxr0.fto
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -110,7 +112,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
         runCatching {
             val supportedModes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 display?.supportedModes
@@ -530,34 +535,40 @@ private fun SettingsTab(repo: FtoRepository) {
         onConfigurePush = { repo.registerPushWakeup(context as? android.app.Activity) },
         onRetrySignal = { repo.reconnectSignal() },
         onCheckUpdate = {
-            scope.launch {
-                updateState = UpdateState.Checking
-                updateState = AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+            if (BuildConfig.ENABLE_SELF_UPDATE) {
+                scope.launch {
+                    updateState = UpdateState.Checking
+                    updateState = AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+                }
             }
         },
         onDownloadUpdate = { release ->
-            scope.launch {
-                updateState = UpdateState.Downloading(release, 0f)
-                val result = AppUpdater.downloadApk(
-                    context = context,
-                    release = release,
-                    currentVersion = BuildConfig.VERSION_NAME
-                ) { progress ->
-                    updateState = UpdateState.Downloading(release, progress)
-                }
-                updateState = result.fold(
-                    onSuccess = { apk ->
-                        AppUpdater.installApk(context, apk)
-                        UpdateState.ReadyToInstall(release, apk)
-                    },
-                    onFailure = { err ->
-                        UpdateState.Error(err.message ?: "Download failed")
+            if (BuildConfig.ENABLE_SELF_UPDATE) {
+                scope.launch {
+                    updateState = UpdateState.Downloading(release, 0f)
+                    val result = AppUpdater.downloadApk(
+                        context = context,
+                        release = release,
+                        currentVersion = BuildConfig.VERSION_NAME
+                    ) { progress ->
+                        updateState = UpdateState.Downloading(release, progress)
                     }
-                )
+                    updateState = result.fold(
+                        onSuccess = { apk ->
+                            AppUpdater.installApk(context, apk)
+                            UpdateState.ReadyToInstall(release, apk)
+                        },
+                        onFailure = { err ->
+                            UpdateState.Error(err.message ?: "Download failed")
+                        }
+                    )
+                }
             }
         },
         onInstallUpdate = { apk ->
-            AppUpdater.installApk(context, apk)
+            if (BuildConfig.ENABLE_SELF_UPDATE) {
+                AppUpdater.installApk(context, apk)
+            }
         },
         onSave = { repo.saveSettings(it, silent = true) }
     )

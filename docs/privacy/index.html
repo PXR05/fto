@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — FTO</title>
+  <meta name="description" content="Privacy Policy for FTO peer-to-peer file transfer app." />
+  <meta name="theme-color" content="#090a0c" />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+  <style>
+    .policy-wrap {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 64px 20px 88px;
+    }
+
+    .policy-wrap h1 {
+      font-family: var(--display);
+      font-size: clamp(2rem, 4vw, 2.75rem);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+      margin-bottom: 12px;
+    }
+
+    .policy-meta {
+      font-family: var(--mono);
+      font-size: 0.8125rem;
+      color: var(--dim);
+      margin-bottom: 40px;
+    }
+
+    .policy-wrap h2 {
+      font-family: var(--display);
+      font-size: 1.25rem;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+      margin: 36px 0 12px;
+    }
+
+    .policy-wrap p,
+    .policy-wrap li {
+      color: var(--muted);
+      font-size: 0.95rem;
+      line-height: 1.7;
+    }
+
+    .policy-wrap p {
+      margin-bottom: 14px;
+    }
+
+    .policy-wrap ul {
+      margin: 0 0 16px;
+      padding-left: 20px;
+    }
+
+    .policy-wrap li {
+      margin-bottom: 8px;
+    }
+
+    .policy-wrap strong {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .policy-wrap code {
+      font-size: 0.85em;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      padding: 1px 6px;
+      color: var(--ink);
+    }
+
+    .policy-wrap a {
+      color: var(--accent);
+      text-decoration: underline;
+    }
+
+    .policy-back {
+      display: inline-block;
+      margin-bottom: 24px;
+      font-family: var(--mono);
+      font-size: 0.8125rem;
+      color: var(--muted);
+      text-decoration: none;
+    }
+
+    .policy-back:hover {
+      color: var(--ink);
+    }
+  </style>
+</head>
+
+<body id="top">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="../" aria-label="fto home">
+        <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <path d="M12 12h40v8H20v8h24v8H20v16h-8V12Z" fill="currentColor" />
+          <rect x="44" y="44" width="8" height="8" fill="#d9ff4d" />
+        </svg>
+        <span class="brand-name">FTO</span>
+      </a>
+
+      <nav class="nav" aria-label="Primary">
+        <a href="../#preview">Interface</a>
+        <a href="../#how">How it works</a>
+        <a href="../#guide">Quick guide</a>
+        <a class="nav-gh" href="https://github.com/PXR05/fto" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="policy-wrap">
+    <a class="policy-back" href="../">← Back to FTO</a>
+    <h1>Privacy Policy</h1>
+    <p class="policy-meta">Last updated: December 2026</p>
+
+    <h2>Overview</h2>
+    <p>
+      FTO is an open-source, direct peer-to-peer file transfer application. Files, folders, text snippets, and links are
+      sent directly between your devices over end-to-end encrypted QUIC connections. <strong>Your transferred content is
+      never uploaded to, relayed through, or stored on developer servers.</strong>
+    </p>
+    <p>
+      We do not sell user data, display advertisements, or include analytics or behavioral tracking SDKs.
+    </p>
+
+    <h2>Data Processed and Transmitted</h2>
+    <ul>
+      <li>
+        <strong>Signaling &amp; peer discovery:</strong> When connecting to remote or saved peers using the default
+        signal server (<code>https://signal.fto.pxr0.dev</code>), FTO transmits your peer ID / public key fingerprint,
+        your configured device name (which defaults to your device model), and network endpoints (IP address and port)
+        solely to coordinate direct peer-to-peer connections. You can configure a self-hosted signal server or disable
+        it entirely in Settings.
+      </li>
+      <li>
+        <strong>NAT traversal (STUN):</strong> To establish direct connections across NAT, FTO queries public STUN
+        servers (<code>stun.l.google.com</code> and <code>stun.cloudflare.com</code>) to discover your device's
+        external IP address and port.
+      </li>
+      <li>
+        <strong>Push wake-up (Google Play / <code>gms</code> variant):</strong> The Google Play build uses Firebase
+        Cloud Messaging (Google LLC) to wake the device for incoming transfers. This transmits a Firebase Installation
+        ID and FCM registration token to Google and registers that token with your configured signal server. The
+        standalone FOSS APK variant uses UnifiedPush instead and does not include Firebase.
+      </li>
+      <li>
+        <strong>Local discovery &amp; offline proximity:</strong> FTO uses LAN mDNS/UDP multicast, Bluetooth Low Energy
+        (rotating anonymous beacons), and Wi-Fi Direct strictly to discover and connect to nearby peers on local radios.
+        These permissions are never used to determine or track your physical location.
+      </li>
+      <li>
+        <strong>Camera:</strong> On Android, the camera is used solely on-device to scan QR codes for pairing peers or
+        joining one-off transfers. No camera frames or images are stored or transmitted.
+      </li>
+    </ul>
+
+    <h2>Local Storage</h2>
+    <p>
+      Application configuration, identity keys, trusted peer fingerprints, and preferences are stored locally on your
+      device (in app-private storage with Android cloud backup disabled via <code>android:allowBackup="false"</code>).
+      Received files are saved to your device storage via Android <code>MediaStore</code> under
+      <code>Downloads/FTO</code>, <code>Pictures/FTO</code>, or <code>Movies/FTO</code>.
+    </p>
+
+    <h2>Data Sharing, Retention, and Deletion</h2>
+    <ul>
+      <li>
+        <strong>No selling or ad sharing:</strong> We do not sell, rent, or share personal data with advertisers or data
+        brokers. Data is only processed by the infrastructure required for app functionality (your configured signal
+        server, STUN servers, and—in the Google Play build—Google Firebase Cloud Messaging).
+      </li>
+      <li>
+        <strong>Retention:</strong> Signaling state (active session presence and IP endpoints) is ephemeral and only held
+        in memory while coordinating connections.
+      </li>
+      <li>
+        <strong>Deletion:</strong> Because FTO has no user accounts, you can remove trusted peers, disable or change the
+        signal server, unregister push wake-up, or clear app storage / uninstall the app at any time to delete all local
+        data and keys.
+      </li>
+    </ul>
+
+    <h2>Third-Party Policies</h2>
+    <p>
+      The Google Play (<code>gms</code>) variant relies on Google Play Services and Firebase Cloud Messaging for push
+      wake-up notifications. For details on how Google handles data for those services, see the
+      <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google Privacy Policy</a>.
+    </p>
+
+    <h2>Changes to This Policy</h2>
+    <p>
+      We may update this privacy policy as FTO evolves. Updates will be published at this URL with a revised effective
+      date.
+    </p>
+
+    <h2>Contact</h2>
+    <p>
+      Questions about this policy or data handling can be sent to
+      <a href="mailto:fto@pxr0.dev">fto@pxr0.dev</a>.
+    </p>
+  </main>
+
+  <footer class="footer shell">
+    <span class="footer-brand">
+      <svg class="brand-mark brand-mark-sm" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <path d="M12 12h40v8H20v8h24v8H20v16h-8V12Z" fill="currentColor" />
+        <rect x="44" y="44" width="8" height="8" fill="#d9ff4d" />
+      </svg>
+      <span>FTO</span>
+    </span>
+    <nav class="footer-nav" aria-label="Footer">
+      <a href="https://github.com/PXR05/fto" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a href="https://github.com/PXR05/fto/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+      <a href="https://github.com/PXR05/fto/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT
+        License</a>
+      <a href="./">Privacy</a>
+    </nav>
+  </footer>
+</body>
+
+</html>

@@ -307,75 +307,79 @@ fun SettingsScreen(
                         }
                     }
 
-                    AnimatedContent(
-                        targetState = updateState,
-                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
-                        label = "updateState"
-                    ) { state ->
-                        when (state) {
-                            is UpdateState.Idle,
-                            is UpdateState.UpToDate -> FtoSecondaryButton(
-                                text = "Check update",
-                                onClick = onCheckUpdate,
-                                height = 40.dp
-                            )
-                            is UpdateState.Checking -> FtoSecondaryButton(
-                                text = "Checking...",
-                                onClick = {},
-                                enabled = false,
-                                height = 40.dp
-                            )
-                            is UpdateState.Available -> FtoSecondaryButton(
-                                text = "Update v${state.release.version}",
-                                onClick = { onDownloadUpdate(state.release) },
-                                height = 40.dp
-                            )
-                            is UpdateState.Downloading -> FtoSecondaryButton(
-                                text = "${(state.progress * 100).toInt()}%",
-                                onClick = {},
-                                enabled = false,
-                                height = 40.dp
-                            )
-                            is UpdateState.ReadyToInstall -> FtoSecondaryButton(
-                                text = "Install",
-                                onClick = { onInstallUpdate(state.apkFile) },
-                                height = 40.dp
-                            )
-                            is UpdateState.Error -> FtoSecondaryButton(
-                                text = "Retry",
-                                onClick = onCheckUpdate,
-                                height = 40.dp
-                            )
+                    if (BuildConfig.ENABLE_SELF_UPDATE) {
+                        AnimatedContent(
+                            targetState = updateState,
+                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                            label = "updateState"
+                        ) { state ->
+                            when (state) {
+                                is UpdateState.Idle,
+                                is UpdateState.UpToDate -> FtoSecondaryButton(
+                                    text = "Check update",
+                                    onClick = onCheckUpdate,
+                                    height = 40.dp
+                                )
+                                is UpdateState.Checking -> FtoSecondaryButton(
+                                    text = "Checking...",
+                                    onClick = {},
+                                    enabled = false,
+                                    height = 40.dp
+                                )
+                                is UpdateState.Available -> FtoSecondaryButton(
+                                    text = "Update v${state.release.version}",
+                                    onClick = { onDownloadUpdate(state.release) },
+                                    height = 40.dp
+                                )
+                                is UpdateState.Downloading -> FtoSecondaryButton(
+                                    text = "${(state.progress * 100).toInt()}%",
+                                    onClick = {},
+                                    enabled = false,
+                                    height = 40.dp
+                                )
+                                is UpdateState.ReadyToInstall -> FtoSecondaryButton(
+                                    text = "Install",
+                                    onClick = { onInstallUpdate(state.apkFile) },
+                                    height = 40.dp
+                                )
+                                is UpdateState.Error -> FtoSecondaryButton(
+                                    text = "Retry",
+                                    onClick = onCheckUpdate,
+                                    height = 40.dp
+                                )
+                            }
                         }
                     }
                 }
 
-                when (updateState) {
-                    is UpdateState.Downloading -> {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        FtoProgressBar(progress = updateState.progress)
+                if (BuildConfig.ENABLE_SELF_UPDATE) {
+                    when (updateState) {
+                        is UpdateState.Downloading -> {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            FtoProgressBar(progress = updateState.progress)
+                        }
+                        is UpdateState.UpToDate -> {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Up to date",
+                                fontFamily = FontMono,
+                                fontSize = 11.sp,
+                                letterSpacing = MonoTracking,
+                                color = FtoColors.Good
+                            )
+                        }
+                        is UpdateState.Error -> {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = updateState.message,
+                                fontFamily = FontMono,
+                                fontSize = 11.sp,
+                                letterSpacing = MonoTracking,
+                                color = FtoColors.Danger
+                            )
+                        }
+                        else -> Unit
                     }
-                    is UpdateState.UpToDate -> {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Up to date",
-                            fontFamily = FontMono,
-                            fontSize = 11.sp,
-                            letterSpacing = MonoTracking,
-                            color = FtoColors.Good
-                        )
-                    }
-                    is UpdateState.Error -> {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = updateState.message,
-                            fontFamily = FontMono,
-                            fontSize = 11.sp,
-                            letterSpacing = MonoTracking,
-                            color = FtoColors.Danger
-                        )
-                    }
-                    else -> Unit
                 }
             }
         }

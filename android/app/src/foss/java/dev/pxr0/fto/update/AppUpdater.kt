@@ -15,24 +15,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
-data class ReleaseInfo(
-    val version: String,
-    val apkUrl: String,
-    val fileName: String,
-    val notes: String = "",
-    val checksumsUrl: String? = null
-)
-
-sealed interface UpdateState {
-    data object Idle : UpdateState
-    data object Checking : UpdateState
-    data object UpToDate : UpdateState
-    data class Available(val release: ReleaseInfo) : UpdateState
-    data class Downloading(val release: ReleaseInfo, val progress: Float) : UpdateState
-    data class ReadyToInstall(val release: ReleaseInfo, val apkFile: File) : UpdateState
-    data class Error(val message: String) : UpdateState
-}
-
 object AppUpdater {
     private const val RELEASES_API = "https://api.github.com/repos/PXR05/fto/releases/latest"
 
