@@ -117,6 +117,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
 
     buildFeatures {
@@ -160,6 +161,10 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
     implementation("org.unifiedpush.android:connector:3.3.6")
+    "gmsImplementation"(platform("com.google.firebase:firebase-bom:33.13.0"))
+    "gmsImplementation"("com.google.firebase:firebase-messaging")
+    "gmsImplementation"("com.google.android.gms:play-services-base:18.7.0")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("androidx.camera:camera-core:1.4.2")
     implementation("androidx.camera:camera-camera2:1.4.2")
@@ -170,4 +175,14 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+}
+
+val hasGoogleServicesJson = listOf(
+    "google-services.json",
+    "src/gms/google-services.json",
+    "src/gmsRelease/google-services.json",
+    "src/gmsDebug/google-services.json",
+).any { file(it).exists() }
+if (hasGoogleServicesJson) {
+    apply(plugin = "com.google.gms.google-services")
 }

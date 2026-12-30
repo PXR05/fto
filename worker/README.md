@@ -17,6 +17,10 @@ Lightweight TypeScript signaling-only server for `fto`, deployed at `https://sig
 - `GET /v1/inbox/{peer_id}`
 - `GET /v1/ws/{peer_id}` (authenticated WebSocket for peer presence & instant connect pushes)
 
+## Push Wake-Up Secrets
+
+UnifiedPush works out of the box with no secrets. To enable FCM HTTP v1 wake pings for Android `gms` builds, set `FCM_SERVICE_ACCOUNT_JSON` (or `FCM_PROJECT_ID`, `FCM_CLIENT_EMAIL`, and `FCM_PRIVATE_KEY`) as a Cloudflare Worker secret.
+
 ## Local Development
 
 ```bash

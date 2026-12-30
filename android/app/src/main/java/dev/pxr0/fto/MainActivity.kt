@@ -527,6 +527,7 @@ private fun SettingsTab(repo: FtoRepository) {
                 }
             }
         },
+        onConfigurePush = { repo.registerPushWakeup(context as? android.app.Activity) },
         onRetrySignal = { repo.reconnectSignal() },
         onCheckUpdate = {
             scope.launch {

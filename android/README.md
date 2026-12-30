@@ -32,13 +32,17 @@ gomobile bind \
   ./mobile
 ```
 
-Then run unit tests and build the release APK:
+Then run unit tests and build the release APK (`gms` is the default release flavor with FCM first and UnifiedPush fallback):
 
 ```bash
 cd android
+./gradlew testGmsDebugUnitTest testFossDebugUnitTest assembleGmsRelease
+# Or for the Firebase-free self-build:
 ./gradlew testFossDebugUnitTest assembleFossRelease
 ```
 
+To enable FCM in `gms` builds, place `google-services.json` in `android/app/src/gms/`. Without it, the build still succeeds and automatically falls back to UnifiedPush at runtime.
+
 ## Release Signing
 
-When no release keystore is configured, `assembleFossRelease` falls back to debug signing so local and CI APKs can still be installed right away. To sign with your own keystore, set `ANDROID_KEYSTORE_PATH` (or `ANDROID_KEYSTORE_BASE64` in GitHub Actions), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`.
+When no release keystore is configured, `assembleGmsRelease` / `assembleFossRelease` fall back to debug signing so local and CI APKs can still be installed right away. To sign with your own keystore, set `ANDROID_KEYSTORE_PATH` (or `ANDROID_KEYSTORE_BASE64` in GitHub Actions), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`.

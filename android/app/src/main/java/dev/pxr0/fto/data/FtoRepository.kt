@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import dev.pxr0.fto.ble.BleProximityManager
 import dev.pxr0.fto.p2p.WifiDirectManager
+import dev.pxr0.fto.push.PushManager
 import dev.pxr0.fto.service.FtoTransferService
 import dev.pxr0.fto.util.isSafeWebUrl
 import kotlinx.coroutines.CoroutineScope
@@ -186,9 +187,11 @@ class FtoRepository private constructor(private val context: Context) {
             val savedPush = prefs.getString("push_endpoint", "").orEmpty()
             val savedProvider = prefs.getString("push_provider", "unifiedpush").orEmpty()
             if (savedPush.isNotBlank()) {
-                _pushStatus.value = "UnifiedPush active"
+                _pushStatus.value = formatPushStatus(savedProvider, synced = true)
                 runCatching { eng.registerPushEndpoint(savedProvider, savedPush) }
+                    .onFailure { _pushStatus.value = formatPushStatus(savedProvider, synced = false) }
             }
+            registerPushWakeup()
         } catch (t: Throwable) {
             _notice.value = "Engine start failed: ${t.message}"
         }
@@ -256,21 +259,46 @@ class FtoRepository private constructor(private val context: Context) {
         }
     }
 
+    private fun formatPushStatus(provider: String, synced: Boolean): String {
+        return if (provider.equals("fcm", ignoreCase = true)) {
+            if (synced) "FCM active" else "FCM sync pending"
+        } else {
+            if (synced) "UnifiedPush active" else "UnifiedPush sync pending"
+        }
+    }
+
+    fun registerPushWakeup(activity: android.app.Activity? = null) {
+        PushManager.register(
+            context = context,
+            activity = activity,
+            onFcmToken = { token -> onPushEndpointUpdated("fcm", token) },
+            onUnavailable = {
+                if (prefs.getString("push_endpoint", "").isNullOrBlank()) {
+                    _pushStatus.value = "Unavailable"
+                }
+            }
+        )
+    }
+
     fun onPushEndpointUpdated(provider: String, endpoint: String) {
         prefs.edit()
             .putString("push_provider", provider)
             .putString("push_endpoint", endpoint)
             .apply()
-        _pushStatus.value = "UnifiedPush active"
+        _pushStatus.value = formatPushStatus(provider, synced = true)
         scope.launch {
             val eng = engine ?: return@launch
             runCatching { eng.registerPushEndpoint(provider, endpoint) }
-                .onFailure { _pushStatus.value = "UnifiedPush sync pending" }
+                .onFailure { _pushStatus.value = formatPushStatus(provider, synced = false) }
         }
     }
 
     fun onPushRegistrationFailed() {
-        _pushStatus.value = "No UnifiedPush distributor"
+        val currentProvider = prefs.getString("push_provider", "").orEmpty()
+        val hasEndpoint = !prefs.getString("push_endpoint", "").isNullOrBlank()
+        if (!(currentProvider.equals("fcm", ignoreCase = true) && hasEndpoint)) {
+            _pushStatus.value = "Unavailable"
+        }
     }
 
     fun onPushUnregistered() {
@@ -676,6 +704,13 @@ class FtoRepository private constructor(private val context: Context) {
                 eng.saveConfigJSON(FtoJson.encodeSettings(_settings.value))
                 eng.prewarm()
                 _status.value = FtoJson.parseStatus(eng.statusJSON())
+                val savedPush = prefs.getString("push_endpoint", "").orEmpty()
+                val savedProvider = prefs.getString("push_provider", "unifiedpush").orEmpty()
+                if (savedPush.isNotBlank()) {
+                    runCatching { eng.registerPushEndpoint(savedProvider, savedPush) }
+                        .onSuccess { _pushStatus.value = formatPushStatus(savedProvider, synced = true) }
+                        .onFailure { _pushStatus.value = formatPushStatus(savedProvider, synced = false) }
+                }
             }.onFailure { err ->
                 _notice.value = err.message ?: "Signal reconnect failed"
             }

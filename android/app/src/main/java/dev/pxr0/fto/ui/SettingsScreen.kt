@@ -101,6 +101,7 @@ fun SettingsScreen(
     onAddTrustedSsid: (String) -> Unit = {},
     onRemoveTrustedSsid: (String) -> Unit = {},
     onSetOfflineProximity: (Boolean) -> Unit = {},
+    onConfigurePush: () -> Unit = {},
     onRetrySignal: () -> Unit,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: (ReleaseInfo) -> Unit,
@@ -228,7 +229,10 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp),
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onConfigurePush() }
+                        .padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {

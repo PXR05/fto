@@ -370,6 +370,15 @@ jobs:
             echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
           fi
 
+      - name: Decode google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            mkdir -p android/app/src/gms
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > android/app/src/gms/google-services.json
+          fi
+
       - name: Test and build Android APK
         working-directory: android
         env:
@@ -378,16 +387,16 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew testFossDebugUnitTest assembleFossRelease \
+          ./gradlew testGmsDebugUnitTest testFossDebugUnitTest assembleGmsRelease \
             -PftoVersionName="${{ needs.build.outputs.version }}" \
             --no-daemon
 
       - name: Stage Android APKs
         run: |
           mkdir -p dist
-          APK_DIR="android/app/build/outputs/apk/foss/release"
+          APK_DIR="android/app/build/outputs/apk/gms/release"
           for abi in arm64-v8a armeabi-v7a x86_64 universal; do
-            SRC="${APK_DIR}/app-foss-${abi}-release.apk"
+            SRC="${APK_DIR}/app-gms-${abi}-release.apk"
             if [ ! -f "$SRC" ]; then
               echo "Expected APK not found: $SRC" >&2
               ls -la "$APK_DIR" >&2

@@ -2,6 +2,167 @@ import { DurableObject } from "cloudflare:workers";
 
 export interface Env {
   SIGNAL_HUB: DurableObjectNamespace<SignalHub>;
+  FCM_SERVICE_ACCOUNT_JSON?: string;
+  FCM_PROJECT_ID?: string;
+  FCM_CLIENT_EMAIL?: string;
+  FCM_PRIVATE_KEY?: string;
+}
+
+interface FcmCredentials {
+  projectId: string;
+  clientEmail: string;
+  privateKey: string;
+}
+
+const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
+const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
+let cachedFcmToken: { token: string; expiresAt: number } | null = null;
+
+function resolveFcmCredentials(env: Env): FcmCredentials | null {
+  if (env.FCM_SERVICE_ACCOUNT_JSON) {
+    try {
+      const parsed = JSON.parse(env.FCM_SERVICE_ACCOUNT_JSON) as {
+        project_id?: string;
+        client_email?: string;
+        private_key?: string;
+      };
+      if (parsed.project_id && parsed.client_email && parsed.private_key) {
+        return {
+          projectId: parsed.project_id.trim(),
+          clientEmail: parsed.client_email.trim(),
+          privateKey: parsed.private_key.replace(/\\n/g, "\n").trim(),
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+  const projectId = (env.FCM_PROJECT_ID || "").trim();
+  const clientEmail = (env.FCM_CLIENT_EMAIL || "").trim();
+  const privateKey = (env.FCM_PRIVATE_KEY || "").replace(/\\n/g, "\n").trim();
+  if (!projectId || !clientEmail || !privateKey) {
+    return null;
+  }
+  return { projectId, clientEmail, privateKey };
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function pemToArrayBuffer(pem: string): ArrayBuffer {
+  const body = pem
+    .replace(/-----BEGIN [A-Z0-9 ]+-----/g, "")
+    .replace(/-----END [A-Z0-9 ]+-----/g, "")
+    .replace(/\s+/g, "");
+  const binary = atob(body);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+async function getFcmAccessToken(creds: FcmCredentials): Promise<string | null> {
+  const nowMs = Date.now();
+  if (cachedFcmToken && cachedFcmToken.expiresAt - 60_000 > nowMs) {
+    return cachedFcmToken.token;
+  }
+  const nowSec = Math.floor(nowMs / 1000);
+  const enc = new TextEncoder();
+  const header = bytesToBase64Url(enc.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
+  const claim = bytesToBase64Url(
+    enc.encode(
+      JSON.stringify({
+        iss: creds.clientEmail,
+        scope: FCM_SCOPE,
+        aud: OAUTH_TOKEN_URL,
+        iat: nowSec,
+        exp: nowSec + 3600,
+      }),
+    ),
+  );
+  const signingInput = `${header}.${claim}`;
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pemToArrayBuffer(creds.privateKey),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    key,
+    enc.encode(signingInput),
+  );
+  const assertion = `${signingInput}.${bytesToBase64Url(new Uint8Array(sig))}`;
+  const resp = await fetch(OAUTH_TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion,
+    }),
+  });
+  if (!resp.ok) {
+    return null;
+  }
+  const data = (await resp.json()) as { access_token?: string; expires_in?: number };
+  if (!data.access_token) {
+    return null;
+  }
+  cachedFcmToken = {
+    token: data.access_token,
+    expiresAt: nowMs + (data.expires_in ?? 3600) * 1000,
+  };
+  return data.access_token;
+}
+
+async function sendFcmWakePing(
+  creds: FcmCredentials,
+  deviceToken: string,
+): Promise<"ok" | "unregistered" | "error"> {
+  const accessToken = await getFcmAccessToken(creds);
+  if (!accessToken) {
+    return "error";
+  }
+  const resp = await fetch(
+    `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(creds.projectId)}/messages:send`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        message: {
+          token: deviceToken,
+          data: { v: "1", t: "wake" },
+          android: { priority: "HIGH", ttl: "60s" },
+        },
+      }),
+    },
+  );
+  if (resp.ok) {
+    return "ok";
+  }
+  if (resp.status === 404) {
+    return "unregistered";
+  }
+  try {
+    const body = (await resp.json()) as {
+      error?: { details?: Array<{ errorCode?: string }> };
+    };
+    const isUnregistered = body.error?.details?.some((d) => d.errorCode === "UNREGISTERED");
+    if (isUnregistered) {
+      return "unregistered";
+    }
+  } catch {}
+  return "error";
 }
 
 interface Offer {
@@ -646,6 +807,20 @@ export class SignalHub extends DurableObject<Env> {
       return;
     }
     const row = rows[0];
+    if (row.provider === "fcm") {
+      const creds = resolveFcmCredentials(this.env);
+      if (!creds) {
+        return;
+      }
+      this.lastWakeBySender.set(senderPeerID, now);
+      try {
+        const result = await sendFcmWakePing(creds, row.endpoint);
+        if (result === "unregistered") {
+          this.ctx.storage.sql.exec("DELETE FROM push_endpoints WHERE peer_id = ?", row.peer_id);
+        }
+      } catch {}
+      return;
+    }
     if (row.provider !== "unifiedpush") {
       return;
     }
