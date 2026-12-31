@@ -106,6 +106,7 @@ fun SettingsScreen(
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: (ReleaseInfo) -> Unit,
     onInstallUpdate: (File) -> Unit,
+    onOpenOnboarding: () -> Unit = {},
     onSave: (DaemonSettings) -> Unit
 ) {
     var activeSheet by remember { mutableStateOf(SettingsSheet.NONE) }
@@ -381,6 +382,14 @@ fun SettingsScreen(
                         else -> Unit
                     }
                 }
+                Spacer(modifier = Modifier.height(10.dp))
+                FtoDivider()
+                Spacer(modifier = Modifier.height(6.dp))
+                SettingsValueRow(
+                    label = "Setup guide",
+                    value = "Open",
+                    onClick = onOpenOnboarding
+                )
             }
         }
     }

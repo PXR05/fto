@@ -77,6 +77,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowCompat
 import dev.pxr0.fto.data.FtoRepository
 import dev.pxr0.fto.qr.QrScannerOverlay
+import dev.pxr0.fto.ui.OnboardingScreen
 import dev.pxr0.fto.ui.PeersScreen
 import dev.pxr0.fto.ui.ReceiveScreen
 import dev.pxr0.fto.ui.SendScreen
@@ -149,17 +150,30 @@ class MainActivity : ComponentActivity() {
         val initialTab = if (isShowcase) intent.getIntExtra("showcase_tab", 0).coerceIn(0, 3) else 0
         setContent {
             FtoTheme {
-                FtoAppRoot(repo = repo, initialTab = initialTab)
+                FtoAppRoot(
+                    repo = repo,
+                    initialTab = initialTab,
+                    skipOnboarding = isShowcase || isStress
+                )
             }
         }
     }
 }
 
 @Composable
-private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
+private fun FtoAppRoot(
+    repo: FtoRepository,
+    initialTab: Int = 0,
+    skipOnboarding: Boolean = false
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val requestedTab by repo.requestedTab.collectAsState()
+    val onboardingCompleted by repo.onboardingCompleted.collectAsState()
+    val onboardingSettings by repo.settings.collectAsState()
+    val backgroundListenerEnabled by repo.backgroundListenerEnabled.collectAsState()
+    val offlineProximityEnabled by repo.offlineProximityEnabled.collectAsState()
+    var pendingOpenPairSheet by remember { mutableStateOf(false) }
 
     val selectedTabState = rememberSaveable { mutableIntStateOf(initialTab) }
     var composedTabs by remember { mutableStateOf(setOf(initialTab)) }
@@ -180,7 +194,44 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
     var pagerWidthPx by remember { mutableFloatStateOf(1f) }
     var scanMode by remember { mutableStateOf(ScanMode.NONE) }
 
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    var notificationsGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notificationsGranted = granted
+    }
+    val proximityPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (results.values.all { it }) {
+            repo.setOfflineProximityEnabled(true)
+        }
+    }
+    val toggleOfflineProximity: (Boolean) -> Unit = remember(context, repo, proximityPermLauncher) {
+        { enabled ->
+            if (!enabled) {
+                repo.setOfflineProximityEnabled(false)
+            } else {
+                val needed = (
+                    dev.pxr0.fto.ble.BleProximityManager.requiredPermissions() +
+                        dev.pxr0.fto.p2p.WifiDirectManager.requiredPermissions()
+                    ).distinct().filter {
+                    ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (needed.isEmpty()) {
+                    repo.setOfflineProximityEnabled(true)
+                } else {
+                    proximityPermLauncher.launch(needed.toTypedArray())
+                }
+            }
+        }
+    }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) repo.addDocumentUris(uris)
     }
@@ -188,12 +239,13 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
         if (uri != null) repo.addTreeUri(uri)
     }
 
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    LaunchedEffect(onboardingCompleted) {
+        if (onboardingCompleted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
+            notificationsGranted = granted
             if (!granted) {
                 notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -300,7 +352,9 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
                         )
                         2 -> PeersTab(
                             repo = repo,
-                            onScanPeerQr = openPairScanner
+                            onScanPeerQr = openPairScanner,
+                            openPairInitially = pendingOpenPairSheet,
+                            onPairOpened = { pendingOpenPairSheet = false }
                         )
                         3 -> SettingsTab(repo = repo)
                     }
@@ -365,6 +419,37 @@ private fun FtoAppRoot(repo: FtoRepository, initialTab: Int = 0) {
                     }
                 },
                 onDismiss = { scanMode = ScanMode.NONE }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = !onboardingCompleted && !skipOnboarding,
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(180, easing = FastOutSlowInEasing))
+        ) {
+            OnboardingScreen(
+                settings = onboardingSettings,
+                notificationsGranted = notificationsGranted,
+                backgroundListenerEnabled = backgroundListenerEnabled,
+                offlineProximityEnabled = offlineProximityEnabled,
+                onRequestNotifications = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                onSetBackgroundListener = { repo.setBackgroundListenerEnabled(it) },
+                onSetOfflineProximity = toggleOfflineProximity,
+                onFinish = { updated, openPair ->
+                    repo.saveSettings(updated, silent = true)
+                    repo.completeOnboarding()
+                    if (openPair) {
+                        pendingOpenPairSheet = true
+                        navigateToTab(2)
+                    } else {
+                        navigateToTab(0)
+                    }
+                },
+                onSkip = { repo.completeOnboarding() }
             )
         }
     }
@@ -449,7 +534,9 @@ private fun ReceiveTab(
 @Composable
 private fun PeersTab(
     repo: FtoRepository,
-    onScanPeerQr: () -> Unit
+    onScanPeerQr: () -> Unit,
+    openPairInitially: Boolean = false,
+    onPairOpened: () -> Unit = {}
 ) {
     val status by repo.status.collectAsState()
     val settings by repo.settings.collectAsState()
@@ -477,7 +564,9 @@ private fun PeersTab(
         onSetAutoAccept = onSetAutoAccept,
         onSetTrustTier = onSetTrustTier,
         onRespondTrust = onRespondTrust,
-        onScanPeerQr = onScanPeerQr
+        onScanPeerQr = onScanPeerQr,
+        openPairInitially = openPairInitially,
+        onPairOpened = onPairOpened
     )
 }
 
@@ -570,6 +659,7 @@ private fun SettingsTab(repo: FtoRepository) {
                 AppUpdater.installApk(context, apk)
             }
         },
+        onOpenOnboarding = { repo.reopenOnboarding() },
         onSave = { repo.saveSettings(it, silent = true) }
     )
 }

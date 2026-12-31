@@ -185,10 +185,49 @@ func encodeUTF16LE(s string) []byte {
 	return out
 }
 
+const runRegKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+
 func schtasksCommand(args ...string) *exec.Cmd {
 	cmd := exec.Command("schtasks", args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd
+}
+
+func regCommand(args ...string) *exec.Cmd {
+	cmd := exec.Command("reg", args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd
+}
+
+func runRegValue(exePath string) string {
+	return fmt.Sprintf(`"%s" --headless "%s" daemon start`, conhostPath(), exePath)
+}
+
+func installRunKey(exePath string) error {
+	out, err := regCommand("add", runRegKey, "/v", taskName(), "/t", "REG_SZ", "/d", runRegValue(exePath), "/f").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("register HKCU Run entry %s: %w (%s)", taskName(), err, string(out))
+	}
+	return nil
+}
+
+func uninstallRunKey() error {
+	if !isRunKeyInstalled() {
+		return nil
+	}
+	out, err := regCommand("delete", runRegKey, "/v", taskName(), "/f").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("remove HKCU Run entry %s: %w (%s)", taskName(), err, string(out))
+	}
+	return nil
+}
+
+func isTaskInstalled() bool {
+	return schtasksCommand("/Query", "/TN", taskName()).Run() == nil
+}
+
+func isRunKeyInstalled() bool {
+	return regCommand("query", runRegKey, "/v", taskName()).Run() == nil
 }
 
 func Install(exePath string) error {
@@ -216,22 +255,33 @@ func Install(exePath string) error {
 	cmd := schtasksCommand("/Create", "/F", "/TN", taskName(), "/XML", tmpPath)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("register login task %s: %w (%s)", taskName(), err, string(out))
+		if regErr := installRunKey(exePath); regErr == nil {
+			return nil
+		} else {
+			return fmt.Errorf("register login task %s: %w (%s); fallback failed: %v", taskName(), err, string(out), regErr)
+		}
 	}
 	return nil
 }
 
 func Uninstall() error {
-	cmd := schtasksCommand("/Delete", "/F", "/TN", taskName())
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("remove login task %s: %w (%s)", taskName(), err, string(out))
+	var taskErr error
+	if isTaskInstalled() {
+		cmd := schtasksCommand("/Delete", "/F", "/TN", taskName())
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			taskErr = fmt.Errorf("remove login task %s: %w (%s)", taskName(), err, string(out))
+		}
 	}
-	return nil
+	regErr := uninstallRunKey()
+	if taskErr != nil {
+		return taskErr
+	}
+	return regErr
 }
 
 func IsInstalled() bool {
-	return schtasksCommand("/Query", "/TN", taskName()).Run() == nil
+	return isTaskInstalled() || isRunKeyInstalled()
 }
 
 func SpawnBackground(exePath string) (int, error) {

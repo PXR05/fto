@@ -30,7 +30,7 @@ func (a *App) viewIncomingToast() {
 		statusDot(colorAccent, 6)
 		ui.Text(fmt.Sprintf("%s from %s", it.Name, it.PeerName)).Style(
 			s.Font(fontDisplay),
-			s.FontSize(12),
+			s.FontSize(13),
 			s.FontWeight(s.Semibold),
 			s.TextColor(colorInk),
 			s.NoWrap(true),
@@ -88,7 +88,7 @@ func (a *App) viewTransferRow(id string) {
 				return tr.ID
 			}).Style(
 				s.Font(fontDisplay),
-				s.FontSize(13),
+				s.FontSize(14),
 				s.FontWeight(s.Semibold),
 				s.TextColor(colorInk),
 				s.Grow(1),
@@ -101,7 +101,7 @@ func (a *App) viewTransferRow(id string) {
 				ui.ButtonBase().OnClick(func() {
 					a.openURL(sig.Peek().TextContent)
 				}).Style(styleGhostIconBtn, s.Gap(6), s.PaddingX(8), s.PaddingY(4), s.NoShrink(true)).Children(func() {
-					ui.Text("Open Link").Style(s.Font(fontDisplay), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colorAccent))
+					ui.Text("Open Link").Style(s.Font(fontDisplay), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colorAccent))
 				})
 			})
 			ui.Show(func() bool {
@@ -112,7 +112,7 @@ func (a *App) viewTransferRow(id string) {
 					a.copyText(sig.Peek().TextContent, "Text")
 				}).Style(styleGhostIconBtn, s.Gap(6), s.PaddingX(8), s.PaddingY(4), s.NoShrink(true)).Children(func() {
 					ui.Icon(iconCopy).Style(s.Width(12), s.Height(12), s.TextColor(colorInk))
-					ui.Text("Copy").Style(s.Font(fontDisplay), s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(colorInk))
+					ui.Text("Copy").Style(s.Font(fontDisplay), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(colorInk))
 				})
 			})
 			ui.Show(func() bool {

@@ -168,7 +168,7 @@ func (a *App) viewSendQueue() {
 						styleItemMotion,
 					).Children(func() {
 						ui.Icon(iconFile).Style(s.Width(15), s.Height(15), s.TextColor(colorMuted))
-						ui.Text(filepath.Base(pathCopy)).Style(s.Font(fontDisplay), s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(colorInk), s.Grow(1))
+						ui.Text(filepath.Base(pathCopy)).Style(s.Font(fontDisplay), s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(colorInk), s.Grow(1))
 						ghostIconButton(iconClose, 14, func() { a.removePath(pathCopy) })
 					})
 				})
@@ -301,7 +301,7 @@ func (a *App) viewSendTargets() {
 							}
 							statusDot(dotColor, 7)
 							ui.Row().Style(s.Grow(1), s.Align(s.Center), s.Gap(8)).Children(func() {
-								ui.Text(peer.Name).Style(s.Font(fontDisplay), s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(colorInk), s.SingleLine(true))
+								ui.Text(peer.Name).Style(s.Font(fontDisplay), s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(colorInk), s.SingleLine(true))
 								if peer.Source != "" {
 									ui.Text(peer.Source).Style(styleMonoDim, s.SingleLine(true))
 								}

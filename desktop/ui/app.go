@@ -26,9 +26,11 @@ type App struct {
 	onRelaunch   func()
 	seenInbox    map[string]struct{}
 	notifiedDone map[string]struct{}
-	activeOneOf  *OneOffHandle
-	oneOffGen    uint64
-	noticeTimer  *time.Timer
+	activeOneOf    *OneOffHandle
+	oneOffGen      uint64
+	noticeTimer    *time.Timer
+	saveTimer      *time.Timer
+	applyingConfig bool
 
 	tab         *ui.Signal[string]
 	status      *ui.Signal[app.StatusSnapshot]
@@ -71,11 +73,17 @@ type App struct {
 	cfgEnableLAN           *ui.Signal[bool]
 	cfgEnableNATMap        *ui.Signal[bool]
 	cfgEnableBirthdayPunch *ui.Signal[bool]
+	cfgAutostart           *ui.Signal[bool]
 
 	updateState    *ui.Signal[string]
 	updateLatest   *ui.Signal[string]
 	updateProgress *ui.Signal[float64]
 	updateMessage  *ui.Signal[string]
+
+	onboardingOpen          *ui.Signal[bool]
+	onboardingStep          *ui.Signal[int]
+	onboardingSignalEnabled *ui.Signal[bool]
+	onboardingSignalURL     *ui.Signal[string]
 }
 
 func NewApp(backend Backend) *App {
@@ -124,10 +132,15 @@ func NewApp(backend Backend) *App {
 		cfgEnableLAN:           ui.NewSignal(true),
 		cfgEnableNATMap:        ui.NewSignal(true),
 		cfgEnableBirthdayPunch: ui.NewSignal(true),
+		cfgAutostart:           ui.NewSignal(false),
 		updateState:            ui.NewSignal("idle"),
 		updateLatest:           ui.NewSignal(""),
 		updateProgress:         ui.NewSignal(0.0),
 		updateMessage:          ui.NewSignal(""),
+		onboardingOpen:          ui.NewSignal(false),
+		onboardingStep:          ui.NewSignal(0),
+		onboardingSignalEnabled: ui.NewSignal(true),
+		onboardingSignalURL:     ui.NewSignal(config.DefaultSignalURL),
 	}
 }
 
@@ -211,6 +224,10 @@ func (a *App) loadInitial(ctx context.Context) {
 	}
 	if cfg, err := a.backend.LoadConfig(); err == nil {
 		a.applyConfigToSignals(cfg)
+		a.post(func() { a.cfgAutostart.Set(a.backend.AutostartEnabled()) })
+		if !cfg.OnboardingCompleted {
+			a.openOnboarding(cfg)
+		}
 	}
 	if ticket, err := a.backend.PairTicket(ctx); err == nil && ticket != "" {
 		bmp, _ := renderQRBitmap(ticket, 240)
@@ -223,6 +240,8 @@ func (a *App) loadInitial(ctx context.Context) {
 
 func (a *App) applyConfigToSignals(cfg config.DaemonConfig) {
 	a.post(func() {
+		a.applyingConfig = true
+		defer func() { a.applyingConfig = false }()
 		a.cfgDeviceName.Set(cfg.DeviceName)
 		a.cfgOutputDir.Set(cfg.OutputDir)
 		a.cfgPolicy.Set(cfg.Policy)
@@ -716,7 +735,7 @@ func (a *App) View() {
 							).Children(func() {
 								ui.Text(a.noticeMsg.Get).Style(
 									s.Font(fontMono),
-									s.FontSize(12),
+									s.FontSize(13),
 									s.NoWrap(true),
 									s.TextColor(func() s.Color {
 										switch a.noticeKind.Get() {
@@ -751,6 +770,7 @@ func (a *App) View() {
 		})
 
 		a.viewAddPeerDialog()
+		a.viewOnboarding()
 	})
 }
 

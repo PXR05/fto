@@ -93,8 +93,8 @@ func statusPill(label string, active bool) {
 	ui.Row().Style(
 		s.Align(s.Center),
 		s.Gap(6),
-		s.PaddingX(9),
-		s.PaddingY(3),
+		s.PaddingX(10),
+		s.PaddingY(4),
 		s.Radius(999),
 		s.Background(colorSurface),
 		s.BorderWidth(1),
@@ -102,7 +102,7 @@ func statusPill(label string, active bool) {
 		s.NoShrink(true),
 	).Children(func() {
 		statusDot(col, 7)
-		ui.Text(label).Style(s.Font(fontMono), s.FontSize(11), s.LetterSpacing(-0.3), s.TextColor(col))
+		ui.Text(label).Style(s.Font(fontMono), s.FontSize(12), s.LetterSpacing(-0.3), s.TextColor(col))
 	})
 }
 

@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"fto/internal/daemon"
 	"fto/internal/peers"
 	"fto/internal/protocol"
+	"fto/internal/service"
 	"fto/internal/signaling"
 	"fto/internal/transfer"
 	"fto/internal/transport"
@@ -65,7 +69,50 @@ type Backend interface {
 	Subscribe(ctx context.Context) (<-chan app.Event, func(), error)
 	LoadConfig() (config.DaemonConfig, error)
 	SaveConfig(cfg config.DaemonConfig) error
+	AutostartEnabled() bool
+	SetAutostart(enabled bool) error
 	Close() error
+}
+
+func findDaemonBinary() (string, error) {
+	name := "fto"
+	if runtime.GOOS == "windows" {
+		name = "fto.exe"
+	}
+	var candidates []string
+	if selfExe, err := os.Executable(); err == nil && selfExe != "" {
+		candidates = append(candidates, filepath.Join(filepath.Dir(selfExe), name))
+		if resolved, err := filepath.EvalSymlinks(selfExe); err == nil && resolved != selfExe {
+			candidates = append(candidates, filepath.Join(filepath.Dir(resolved), name))
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		candidates = append(candidates, "/usr/local/bin/fto")
+	}
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c, nil
+		}
+	}
+	if p, err := exec.LookPath(name); err == nil && p != "" {
+		return p, nil
+	}
+	return "", errors.New("fto binary not found")
+}
+
+func autostartEnabled() bool {
+	return service.IsInstalled()
+}
+
+func setAutostart(enabled bool) error {
+	if !enabled {
+		return service.Uninstall()
+	}
+	bin, err := findDaemonBinary()
+	if err != nil {
+		return err
+	}
+	return service.Install(bin)
 }
 
 func ConnectOrStart(ctx context.Context, configDir string) (Backend, error) {
@@ -208,6 +255,14 @@ func (b *localBackend) LoadConfig() (config.DaemonConfig, error) {
 
 func (b *localBackend) SaveConfig(cfg config.DaemonConfig) error {
 	return b.engine.ReloadConfig(cfg)
+}
+
+func (b *localBackend) AutostartEnabled() bool {
+	return autostartEnabled()
+}
+
+func (b *localBackend) SetAutostart(enabled bool) error {
+	return setAutostart(enabled)
 }
 
 func (b *localBackend) Close() error {
@@ -492,6 +547,14 @@ func (b *ipcBackend) SaveConfig(cfg config.DaemonConfig) error {
 	}
 	_ = b.client.ReloadConfig(context.Background(), cfg)
 	return nil
+}
+
+func (b *ipcBackend) AutostartEnabled() bool {
+	return autostartEnabled()
+}
+
+func (b *ipcBackend) SetAutostart(enabled bool) error {
+	return setAutostart(enabled)
 }
 
 func (b *ipcBackend) Close() error {

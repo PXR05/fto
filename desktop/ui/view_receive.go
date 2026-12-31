@@ -91,12 +91,12 @@ func (a *App) viewReceive() {
 					}
 					return dir
 				}).Style(styleMonoDim, s.Grow(1), s.SingleLine(true))
-				ghostTextButton("Open", s.Of(s.Font(fontDisplay), s.FontSize(12), s.TextColor(colorInk)), func() {
+				ghostTextButton("Open", s.Of(s.Font(fontDisplay), s.FontSize(13), s.TextColor(colorInk)), func() {
 					if dir := a.cfgOutputDir.Peek(); dir != "" {
 						a.openPath(dir)
 					}
 				})
-				ghostTextButton("Change", s.Of(s.Font(fontDisplay), s.FontSize(12), s.TextColor(colorMuted)), a.pickOutputDir)
+				ghostTextButton("Change", s.Of(s.Font(fontDisplay), s.FontSize(13), s.TextColor(colorMuted)), a.pickOutputDir)
 			})
 		})
 

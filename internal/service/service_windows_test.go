@@ -118,3 +118,15 @@ func TestSchtasksCreateWithGeneratedXML(t *testing.T) {
 		t.Fatalf("schtasks /Create /XML failed: %v\noutput: %s\nxml:\n%s", err, string(out), string(data))
 	}
 }
+
+func TestRunRegValueFormat(t *testing.T) {
+	exePath := `C:\Program Files\FTO\fto.exe`
+	got := runRegValue(exePath)
+	wantSuffix := `--headless "C:\Program Files\FTO\fto.exe" daemon start`
+	if !strings.HasSuffix(got, wantSuffix) {
+		t.Fatalf("runRegValue() = %q, want suffix %q", got, wantSuffix)
+	}
+	if !strings.HasPrefix(got, `"`) || !strings.Contains(strings.ToLower(got), `conhost.exe"`) {
+		t.Fatalf("expected quoted conhost.exe prefix in runRegValue(), got %q", got)
+	}
+}

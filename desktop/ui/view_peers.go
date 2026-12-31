@@ -14,7 +14,7 @@ func (a *App) viewPeers() {
 	bentoPage(func() {
 		ui.Column().Style(styleBentoTile, s.Grow(1), s.Height(s.Fill), s.Gap(20), ui.Animate(trMorphPrimary)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-				ui.Text("Peers").Style(styleTileTitle, s.FontSize(18))
+				ui.Text("Peers").Style(styleTileTitle)
 				ui.Spacer()
 				iconButton(iconRefresh, 15, "Refresh", a.refreshPeers, styleSecondaryBtn, s.PaddingX(14), s.PaddingY(8), s.FontSize(14))
 				iconButton(iconPlus, 15, "Add peer", a.openAddPeerDialog, stylePrimaryBtn, s.PaddingX(16), s.PaddingY(8), s.FontSize(14))
@@ -200,7 +200,7 @@ func (a *App) viewTrustTierSelector(peerRef, activeTier string) {
 				s.Cursor(s.CursorPointer),
 				ui.Animate(trFast),
 			).Children(func() {
-				ui.Text(t.label).Style(s.Font(fontDisplay), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(fg))
+				ui.Text(t.label).Style(s.Font(fontDisplay), s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(fg))
 			})
 		}
 	})
@@ -249,10 +249,10 @@ func (a *App) viewAddPeerDialog() {
 				ui.Text("Add peer").Style(s.Font(fontDisplay), s.FontSize(18), s.FontWeight(s.Bold), s.TextColor(colorInk))
 
 				formField("Pair ticket", func() {
-					ui.TextInput(a.addPeerTicket).Placeholder("ftp:...").Label("Pair ticket").Style(s.Width(s.Fill), s.Font(fontMono))
+					ui.TextInput(a.addPeerTicket).Placeholder("ftp:...").Label("Pair ticket").Style(s.Width(s.Fill), styleInputMono)
 				})
 				formField("Name", func() {
-					ui.TextInput(a.addPeerName).Placeholder("Optional").Label("Peer name").Style(s.Width(s.Fill))
+					ui.TextInput(a.addPeerName).Placeholder("Optional").Label("Peer name").Style(styleInput)
 				})
 
 				ui.Switch(a.addPeerAutoAccept, "Auto-accept files")

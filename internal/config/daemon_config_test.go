@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -65,5 +66,38 @@ func TestBuildChannelIsolation(t *testing.T) {
 	t.Setenv("FTO_SIGNAL_URL", "https://custom.signal.example")
 	if got := DefaultDaemonConfig().SignalURL; got != "https://custom.signal.example" {
 		t.Fatalf("expected custom SignalURL, got %q", got)
+	}
+}
+
+func TestSaveAndLoadEmptySignalURLAndOnboarding(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultDaemonConfig()
+	cfg.SignalURL = ""
+	cfg.OnboardingCompleted = true
+	if err := SaveDaemonConfig(dir, cfg); err != nil {
+		t.Fatalf("SaveDaemonConfig: %v", err)
+	}
+	loaded, err := LoadDaemonConfig(dir)
+	if err != nil {
+		t.Fatalf("LoadDaemonConfig: %v", err)
+	}
+	if loaded.SignalURL != "" {
+		t.Fatalf("expected empty SignalURL after reload, got %q", loaded.SignalURL)
+	}
+	if !loaded.OnboardingCompleted {
+		t.Fatalf("expected OnboardingCompleted == true after reload")
+	}
+
+	legacyDir := t.TempDir()
+	legacyJSON := []byte(`{"device_name":"legacy-box"}`)
+	if err := os.WriteFile(filepath.Join(legacyDir, "config.json"), legacyJSON, 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	legacyLoaded, err := LoadDaemonConfig(legacyDir)
+	if err != nil {
+		t.Fatalf("LoadDaemonConfig legacy: %v", err)
+	}
+	if legacyLoaded.SignalURL != DefaultSignalURL {
+		t.Fatalf("expected legacy config omitting signal_url to default to %q, got %q", DefaultSignalURL, legacyLoaded.SignalURL)
 	}
 }

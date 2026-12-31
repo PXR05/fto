@@ -443,12 +443,14 @@ fun FtoTextField(
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
     mono: Boolean = false,
+    enabled: Boolean = true,
     trailingIcon: @Composable (() -> Unit)? = null
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier.fillMaxWidth(),
+        enabled = enabled,
         singleLine = singleLine,
         trailingIcon = trailingIcon,
         textStyle = TextStyle(
@@ -470,11 +472,15 @@ fun FtoTextField(
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = FtoColors.Muted,
             unfocusedBorderColor = FtoColors.LineStrong,
+            disabledBorderColor = FtoColors.Line,
             focusedContainerColor = FtoColors.Surface,
             unfocusedContainerColor = FtoColors.Surface,
+            disabledContainerColor = FtoColors.Bg,
             cursorColor = FtoColors.Ink,
             focusedTextColor = FtoColors.Ink,
-            unfocusedTextColor = FtoColors.Ink
+            unfocusedTextColor = FtoColors.Ink,
+            disabledTextColor = FtoColors.Dim,
+            disabledPlaceholderColor = FtoColors.Dim
         )
     )
 }

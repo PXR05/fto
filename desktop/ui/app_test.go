@@ -25,6 +25,8 @@ type fakeBackend struct {
 	respondedAllow bool
 	hostedPaths    []string
 	sentReq        *app.SendRequest
+	autostart      bool
+	autostartCalls []bool
 }
 
 func newFakeBackend() *fakeBackend {
@@ -54,6 +56,7 @@ func newFakeBackend() *fakeBackend {
 			EnableLAN:           true,
 			EnableNATMap:        true,
 			EnableBirthdayPunch: true,
+			OnboardingCompleted: true,
 		},
 		events: make(chan app.Event, 16),
 	}
@@ -186,6 +189,20 @@ func (f *fakeBackend) SaveConfig(cfg config.DaemonConfig) error {
 	return nil
 }
 
+func (f *fakeBackend) AutostartEnabled() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.autostart
+}
+
+func (f *fakeBackend) SetAutostart(enabled bool) error {
+	f.mu.Lock()
+	f.autostart = enabled
+	f.autostartCalls = append(f.autostartCalls, enabled)
+	f.mu.Unlock()
+	return nil
+}
+
 func (f *fakeBackend) Close() error { return nil }
 
 func TestDesktopNavigationAndViews(t *testing.T) {
@@ -226,12 +243,16 @@ func TestDesktopNavigationAndViews(t *testing.T) {
 		t.Fatalf("click Settings: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Save") {
+	if !tt.HasText("General") {
 		t.Fatalf("expected Settings view, got %v", tt.Texts())
 	}
-	if err := tt.Click("Save"); err != nil {
-		t.Fatalf("click Save Settings: %v", err)
+	if tt.HasText("Save") {
+		t.Fatalf("did not expect Save button in Settings view, got %v", tt.Texts())
 	}
+	if err := tt.Click("Trusted"); err != nil {
+		t.Fatalf("click Trusted policy: %v", err)
+	}
+	tt.Frame()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		fb.mu.Lock()
@@ -244,9 +265,10 @@ func TestDesktopNavigationAndViews(t *testing.T) {
 		tt.Frame()
 	}
 	fb.mu.Lock()
-	if fb.savedCfg == nil || fb.savedCfg.DeviceName != "workstation" {
+	if fb.savedCfg == nil || fb.savedCfg.DeviceName != "workstation" || fb.savedCfg.Policy != config.PolicyTrusted {
+		got := fb.savedCfg
 		fb.mu.Unlock()
-		t.Fatalf("expected SaveConfig to persist workstation")
+		t.Fatalf("expected autosave to persist workstation + trusted policy, got %+v", got)
 	}
 	fb.mu.Unlock()
 }
@@ -521,5 +543,86 @@ func TestDesktopIncomingToastAndReceiveTabOnly(t *testing.T) {
 	}
 	if !tt.HasText("Incoming") {
 		t.Fatalf("expected Incoming tile on Receive tab, got %v", tt.Texts())
+	}
+}
+
+func TestOnboardingOpensWhenNotCompleted(t *testing.T) {
+	fb := newFakeBackend()
+	fb.cfg.OnboardingCompleted = false
+	a := NewApp(fb)
+	tt := ui.NewTester(a.View, 1120, 720)
+	defer tt.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.Start(ctx)
+	tt.Frame()
+
+	if !a.onboardingOpen.Peek() {
+		t.Fatalf("expected onboarding to open when OnboardingCompleted is false")
+	}
+	if a.onboardingStep.Peek() != 0 {
+		t.Fatalf("expected initial onboarding step 0, got %d", a.onboardingStep.Peek())
+	}
+	if !tt.HasText("Direct file transfers between your devices.") {
+		t.Fatalf("expected intro text, got %v", tt.Texts())
+	}
+}
+
+func TestOnboardingDisableSignalingAndPair(t *testing.T) {
+	fb := newFakeBackend()
+	fb.cfg.OnboardingCompleted = false
+	a := NewApp(fb)
+	tt := ui.NewTester(a.View, 1120, 720)
+	defer tt.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.Start(ctx)
+	tt.Frame()
+
+	a.onboardingSignalEnabled.Set(false)
+	a.cfgDeviceName.Set("my-laptop")
+	a.cfgAutostart.Set(true)
+	a.finishOnboarding(true)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		fb.mu.Lock()
+		saved := fb.savedCfg
+		auto := fb.autostart
+		fb.mu.Unlock()
+		if saved != nil && auto {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	tt.Frame()
+
+	fb.mu.Lock()
+	saved := fb.savedCfg
+	auto := fb.autostart
+	fb.mu.Unlock()
+	if saved == nil {
+		t.Fatalf("expected SaveConfig to be called")
+	}
+	if !auto {
+		t.Fatalf("expected autostart to be enabled")
+	}
+	if saved.SignalURL != "" {
+		t.Fatalf("expected empty SignalURL when turned off, got %q", saved.SignalURL)
+	}
+	if saved.DeviceName != "my-laptop" {
+		t.Fatalf("expected DeviceName my-laptop, got %q", saved.DeviceName)
+	}
+	if !saved.OnboardingCompleted {
+		t.Fatalf("expected OnboardingCompleted to be true")
+	}
+	if a.onboardingOpen.Peek() {
+		t.Fatalf("expected onboarding to close after finish")
+	}
+	if a.tab.Peek() != "peers" {
+		t.Fatalf("expected tab to switch to peers, got %q", a.tab.Peek())
+	}
+	if !a.addPeerOpen.Peek() {
+		t.Fatalf("expected addPeerOpen to be true")
 	}
 }

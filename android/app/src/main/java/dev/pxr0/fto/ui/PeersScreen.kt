@@ -89,9 +89,17 @@ fun PeersScreen(
     onSetAutoAccept: (String, Boolean) -> Unit,
     onSetTrustTier: (String, String) -> Unit = { _, _ -> },
     onRespondTrust: (String, Boolean) -> Unit = { _, _ -> },
-    onScanPeerQr: () -> Unit
+    onScanPeerQr: () -> Unit,
+    openPairInitially: Boolean = false,
+    onPairOpened: () -> Unit = {}
 ) {
     var showPairSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(openPairInitially) {
+        if (openPairInitially) {
+            showPairSheet = true
+            onPairOpened()
+        }
+    }
     var expandedPeerKey by remember { mutableStateOf<String?>(null) }
     val pullState = rememberPullToRefreshState()
     val haptics = LocalHapticFeedback.current

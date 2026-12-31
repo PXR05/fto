@@ -65,6 +65,10 @@ class FtoRepository private constructor(private val context: Context) {
     private val _pendingSharedText = MutableStateFlow<String?>(null)
     val pendingSharedText: StateFlow<String?> = _pendingSharedText.asStateFlow()
     private val prefs by lazy { context.getSharedPreferences("fto_prefs", Context.MODE_PRIVATE) }
+    private val _onboardingCompleted = MutableStateFlow(prefs.getBoolean("onboarding_completed", false))
+    val onboardingCompleted: StateFlow<Boolean> = _onboardingCompleted.asStateFlow()
+    @Volatile
+    private var pendingSettings: DaemonSettings? = null
     private var bleManager: BleProximityManager? = null
     private var wifiDirectManager: WifiDirectManager? = null
     private val _backgroundListenerEnabled = MutableStateFlow(false)
@@ -177,6 +181,15 @@ class FtoRepository private constructor(private val context: Context) {
             eng.start()
             if (showcaseMode) return
             refreshSnapshot(eng)
+            pendingSettings?.let { pending ->
+                pendingSettings = null
+                runCatching {
+                    eng.saveConfigJSON(FtoJson.encodeSettings(pending))
+                    _settings.value = pending
+                    runCatching { _status.value = FtoJson.parseStatus(eng.statusJSON()) }
+                    runCatching { eng.pairTicket() }.onSuccess { updatePairTicket(it) }
+                }
+            }
             initProximityManagers(eng)
             if (_backgroundListenerEnabled.value) {
                 FtoTransferService.setListenerMode(context, true)
@@ -725,9 +738,23 @@ class FtoRepository private constructor(private val context: Context) {
         }
     }
 
+    fun completeOnboarding() {
+        _onboardingCompleted.value = true
+        prefs.edit().putBoolean("onboarding_completed", true).apply()
+    }
+
+    fun reopenOnboarding() {
+        _onboardingCompleted.value = false
+    }
+
     fun saveSettings(updated: DaemonSettings, silent: Boolean = false) {
-        if (updated == _settings.value) return
-        val eng = engine ?: return
+        if (updated == _settings.value && engine != null) return
+        val eng = engine
+        if (eng == null) {
+            _settings.value = updated
+            pendingSettings = updated
+            return
+        }
         scope.launch {
             try {
                 eng.saveConfigJSON(FtoJson.encodeSettings(updated))

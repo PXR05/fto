@@ -113,33 +113,46 @@ var (
 	)
 	styleTileTitle = s.Of(
 		s.Font(fontDisplay),
-		s.FontSize(16),
+		s.FontSize(18),
 		s.FontWeight(s.Semibold),
 		s.LetterSpacing(-0.3),
 		s.TextColor(colorInk),
 	)
 	styleLabel = s.Of(
 		s.Font(fontDisplay),
-		s.FontSize(12),
+		s.FontSize(13),
 		s.FontWeight(s.Medium),
 		s.TextColor(colorMuted),
 	)
 	styleMuted = s.Of(
 		s.Font(fontDisplay),
-		s.FontSize(13),
+		s.FontSize(14),
 		s.TextColor(colorMuted),
 	)
 	styleMonoDim = s.Of(
 		s.Font(fontMono),
-		s.FontSize(12),
+		s.FontSize(13),
 		s.LetterSpacing(-0.4),
 		s.TextColor(colorDim),
 	)
 	styleMonoGood = s.Of(
 		s.Font(fontMono),
-		s.FontSize(12),
+		s.FontSize(13),
 		s.LetterSpacing(-0.4),
 		s.TextColor(colorGood),
+	)
+	styleInput = s.Of(
+		s.Width(s.Fill),
+		s.Font(fontDisplay),
+		s.FontSize(14),
+		s.PaddingX(12),
+		s.PaddingY(10),
+	)
+	styleInputMono = s.Of(
+		s.Font(fontMono),
+		s.FontSize(13),
+		s.PaddingX(12),
+		s.PaddingY(10),
 	)
 	styleMonoCode = s.Of(
 		s.Font(fontMono),
@@ -172,10 +185,10 @@ var (
 		s.BorderColor(colorLineStrong),
 		s.Font(fontDisplay),
 		s.FontWeight(s.Medium),
-		s.FontSize(13),
+		s.FontSize(14),
 		s.Radius(8),
-		s.PaddingX(12),
-		s.PaddingY(8),
+		s.PaddingX(14),
+		s.PaddingY(9),
 		s.Gap(6),
 		s.Align(s.Center),
 		s.Justify(s.Center),
@@ -231,10 +244,10 @@ var (
 		s.BorderColor(colorDanger),
 		s.Font(fontDisplay),
 		s.FontWeight(s.Medium),
-		s.FontSize(13),
+		s.FontSize(14),
 		s.Radius(8),
-		s.PaddingX(12),
-		s.PaddingY(8),
+		s.PaddingX(14),
+		s.PaddingY(9),
 		s.Gap(6),
 		s.Align(s.Center),
 		s.Justify(s.Center),

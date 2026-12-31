@@ -30,7 +30,8 @@ type DaemonConfig struct {
 	EnableNATMap        bool   `json:"enable_nat_map"`
 	EnableBirthdayPunch bool   `json:"enable_birthday_punch"`
 	BirthdaySockets     int    `json:"birthday_sockets,omitempty"`
-	SignalURL           string `json:"signal_url,omitempty"`
+	SignalURL           string `json:"signal_url"`
+	OnboardingCompleted bool   `json:"onboarding_completed,omitempty"`
 }
 
 func ConfigDir() (string, error) {
