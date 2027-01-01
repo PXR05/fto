@@ -81,6 +81,15 @@ func parseSendArgs(args []string) []string {
 	return out
 }
 
+func parseStartHidden(args []string) bool {
+	for _, a := range args {
+		if a == "--tray" || a == "--hidden" {
+			return true
+		}
+	}
+	return false
+}
+
 func uiIPCFile(configDir string) string {
 	return filepath.Join(configDir, "ui-ipc.json")
 }
@@ -107,6 +116,24 @@ func tryForwardToRunningInstance(configDir string, paths []string) bool {
 	body, _ := json.Marshal(payload)
 	cli := &http.Client{Timeout: 800 * time.Millisecond}
 	resp, err := cli.Post("http://"+info.Addr+endpoint, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 300 && resp.Header.Get("X-FTO-UI") == "1"
+}
+
+func tryPingRunningInstance(configDir string) bool {
+	raw, err := os.ReadFile(uiIPCFile(configDir))
+	if err != nil {
+		return false
+	}
+	var info uiIPCInfo
+	if err := json.Unmarshal(raw, &info); err != nil || info.Addr == "" {
+		return false
+	}
+	cli := &http.Client{Timeout: 800 * time.Millisecond}
+	resp, err := cli.Get("http://" + info.Addr + "/ping")
 	if err != nil {
 		return false
 	}
@@ -166,6 +193,14 @@ func startSingleInstanceServer(configDir string, onBatch func([]string), onFocus
 		mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 	})
+	mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("X-FTO-UI", "1")
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("/focus", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -198,7 +233,12 @@ func main() {
 	}
 
 	initialSendPaths := parseSendArgs(os.Args[1:])
-	if tryForwardToRunningInstance(configDir, initialSendPaths) {
+	startHidden := parseStartHidden(os.Args[1:])
+	if len(initialSendPaths) == 0 && startHidden {
+		if tryPingRunningInstance(configDir) {
+			return
+		}
+	} else if tryForwardToRunningInstance(configDir, initialSendPaths) {
 		return
 	}
 
@@ -277,6 +317,7 @@ func main() {
 			MinHeight:       560,
 			BackgroundColor: "#050507",
 			TitleBarStyle:   mygo.TitleBarHidden,
+			Hidden:          startHidden && len(initialSendPaths) == 0,
 			StateKey:        meta.stateKey,
 			Content:         ui.View(appUI.View),
 		})

@@ -157,6 +157,46 @@ func TestSingleInstanceFocusExisting(t *testing.T) {
 	}
 }
 
+func TestParseStartHidden(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"empty", nil, false},
+		{"normal send", []string{"--send", "a.txt"}, false},
+		{"tray flag", []string{"--tray"}, true},
+		{"hidden flag", []string{"--hidden"}, true},
+		{"mixed", []string{"--send", "a.txt", "--tray"}, true},
+	}
+	for _, tc := range cases {
+		if got := parseStartHidden(tc.args); got != tc.want {
+			t.Fatalf("%s: parseStartHidden(%v) = %v, want %v", tc.name, tc.args, got, tc.want)
+		}
+	}
+}
+
+func TestSingleInstancePingDoesNotFocus(t *testing.T) {
+	cfgDir := t.TempDir()
+	focusCalled := false
+	stop := startSingleInstanceServer(cfgDir, nil, func() {
+		focusCalled = true
+	})
+	defer stop()
+
+	if !tryPingRunningInstance(cfgDir) {
+		t.Fatal("expected tryPingRunningInstance to succeed")
+	}
+	if focusCalled {
+		t.Fatal("expected /ping not to invoke onFocus")
+	}
+
+	stop()
+	if tryPingRunningInstance(cfgDir) {
+		t.Fatal("expected tryPingRunningInstance to fail after stop")
+	}
+}
+
 func TestMacOSQuickActionBundle(t *testing.T) {
 	base := filepath.Join("..", "packaging", "macos")
 	infoPath := filepath.Join(base, "Send with FTO.workflow", "Contents", "Info.plist")

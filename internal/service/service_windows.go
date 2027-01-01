@@ -284,6 +284,40 @@ func IsInstalled() bool {
 	return isTaskInstalled() || isRunKeyInstalled()
 }
 
+func uiRunName() string {
+	if config.IsDev() {
+		return "fto-ui-dev"
+	}
+	return "fto-ui"
+}
+
+func uiRunRegValue(exePath string) string {
+	return fmt.Sprintf(`"%s" --tray`, exePath)
+}
+
+func InstallUI(exePath string) error {
+	out, err := regCommand("add", runRegKey, "/v", uiRunName(), "/t", "REG_SZ", "/d", uiRunRegValue(exePath), "/f").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("register HKCU Run entry %s: %w (%s)", uiRunName(), err, string(out))
+	}
+	return nil
+}
+
+func UninstallUI() error {
+	if !IsUIInstalled() {
+		return nil
+	}
+	out, err := regCommand("delete", runRegKey, "/v", uiRunName(), "/f").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("remove HKCU Run entry %s: %w (%s)", uiRunName(), err, string(out))
+	}
+	return nil
+}
+
+func IsUIInstalled() bool {
+	return regCommand("query", runRegKey, "/v", uiRunName()).Run() == nil
+}
+
 func SpawnBackground(exePath string) (int, error) {
 	cmd := exec.Command(exePath, "daemon", "run")
 	cmd.SysProcAttr = &syscall.SysProcAttr{

@@ -20,8 +20,10 @@ func (a *App) openOnboarding(cfg config.DaemonConfig) {
 	}
 
 	auto := false
+	uiAuto := false
 	if a.backend != nil {
 		auto = a.backend.AutostartEnabled()
+		uiAuto = a.backend.UIAutostartEnabled()
 	}
 
 	a.post(func() {
@@ -34,6 +36,7 @@ func (a *App) openOnboarding(cfg config.DaemonConfig) {
 		a.cfgDiscoverable.Set(cfg.Discoverable)
 		a.cfgEnableLAN.Set(cfg.EnableLAN)
 		a.cfgAutostart.Set(auto)
+		a.cfgUIAutostart.Set(uiAuto)
 		a.onboardingSignalEnabled.Set(enabled)
 		a.onboardingSignalURL.Set(urlVal)
 		a.onboardingStep.Set(0)
@@ -68,6 +71,7 @@ func (a *App) finishOnboarding(openPair bool) {
 	base.EnableBirthdayPunch = a.cfgEnableBirthdayPunch.Peek()
 	base.OnboardingCompleted = true
 	wantAuto := a.cfgAutostart.Peek()
+	wantUIAuto := a.cfgUIAutostart.Peek()
 
 	a.onboardingOpen.Set(false)
 	if openPair {
@@ -87,6 +91,12 @@ func (a *App) finishOnboarding(openPair bool) {
 		if wantAuto != a.backend.AutostartEnabled() {
 			if err := a.backend.SetAutostart(wantAuto); err != nil {
 				a.post(func() { a.cfgAutostart.Set(!wantAuto) })
+				a.setNotice("err", err.Error())
+			}
+		}
+		if wantUIAuto != a.backend.UIAutostartEnabled() {
+			if err := a.backend.SetUIAutostart(wantUIAuto); err != nil {
+				a.post(func() { a.cfgUIAutostart.Set(!wantUIAuto) })
 				a.setNotice("err", err.Error())
 			}
 		}
@@ -359,6 +369,14 @@ func (a *App) viewOnboardingDevice() {
 			ui.Column().Style(styleTileInner, s.Width(s.Fill), s.PaddingX(14), s.PaddingY(12), s.Gap(4)).Children(func() {
 				ui.Switch(a.cfgAutostart, "Start daemon at login")
 				ui.Text("Stay reachable in the background when this window is closed.").Style(
+					s.Font(fontDisplay),
+					s.FontSize(13),
+					s.TextColor(colorDim),
+				)
+			})
+			ui.Column().Style(styleTileInner, s.Width(s.Fill), s.PaddingX(14), s.PaddingY(12), s.Gap(4)).Children(func() {
+				ui.Switch(a.cfgUIAutostart, "Launch in tray at login")
+				ui.Text("Keep Quick Drop ready in your system tray.").Style(
 					s.Font(fontDisplay),
 					s.FontSize(13),
 					s.TextColor(colorDim),

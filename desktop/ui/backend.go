@@ -72,6 +72,8 @@ type Backend interface {
 	SaveConfig(cfg config.DaemonConfig) error
 	AutostartEnabled() bool
 	SetAutostart(enabled bool) error
+	UIAutostartEnabled() bool
+	SetUIAutostart(enabled bool) error
 	RestartDaemon(ctx context.Context) error
 	Close() error
 }
@@ -115,6 +117,21 @@ func setAutostart(enabled bool) error {
 		return err
 	}
 	return service.Install(bin)
+}
+
+func uiAutostartEnabled() bool {
+	return service.IsUIInstalled()
+}
+
+func setUIAutostart(enabled bool) error {
+	if !enabled {
+		return service.UninstallUI()
+	}
+	exe, err := service.ExecutablePath()
+	if err != nil {
+		return err
+	}
+	return service.InstallUI(exe)
 }
 
 func ConnectOrStart(ctx context.Context, configDir string) (Backend, error) {
@@ -283,6 +300,14 @@ func (b *localBackend) AutostartEnabled() bool {
 
 func (b *localBackend) SetAutostart(enabled bool) error {
 	return setAutostart(enabled)
+}
+
+func (b *localBackend) UIAutostartEnabled() bool {
+	return uiAutostartEnabled()
+}
+
+func (b *localBackend) SetUIAutostart(enabled bool) error {
+	return setUIAutostart(enabled)
 }
 
 func (b *localBackend) RestartDaemon(_ context.Context) error {
@@ -632,6 +657,14 @@ func (b *ipcBackend) AutostartEnabled() bool {
 
 func (b *ipcBackend) SetAutostart(enabled bool) error {
 	return setAutostart(enabled)
+}
+
+func (b *ipcBackend) UIAutostartEnabled() bool {
+	return uiAutostartEnabled()
+}
+
+func (b *ipcBackend) SetUIAutostart(enabled bool) error {
+	return setUIAutostart(enabled)
 }
 
 func (b *ipcBackend) RestartDaemon(ctx context.Context) error {

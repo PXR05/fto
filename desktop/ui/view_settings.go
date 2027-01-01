@@ -65,6 +65,18 @@ func (a *App) viewSettings() {
 		a.applyAutostart(v)
 	})
 
+	uiAutoMounted := false
+	ui.Watch(a.cfgUIAutostart.Get, func(v, _ bool) {
+		if !uiAutoMounted {
+			uiAutoMounted = true
+			return
+		}
+		if a.applyingConfig || a.onboardingOpen.Peek() {
+			return
+		}
+		a.applyUIAutostart(v)
+	})
+
 	bentoPage(func() {
 		ui.Column().Style(styleBentoTile, s.Grow(1), s.Height(s.Fill), s.Gap(16), ui.Animate(trMorphPrimary)).Children(func() {
 			ui.Text("General").Style(styleTileTitle)
@@ -116,6 +128,7 @@ func (a *App) viewSettings() {
 						a.toggleCard(a.cfgEnableNATMap, "UPnP / NAT-PMP")
 						a.toggleCard(a.cfgEnableBirthdayPunch, "Symmetric NAT punch")
 						a.toggleCard(a.cfgAutostart, "Start daemon at login")
+						a.toggleCard(a.cfgUIAutostart, "Launch in tray at login")
 					})
 				})
 			})
@@ -345,6 +358,25 @@ func (a *App) applyAutostart(want bool) {
 				a.applyingConfig = true
 				defer func() { a.applyingConfig = false }()
 				a.cfgAutostart.Set(!want)
+			})
+			a.setNotice("err", err.Error())
+		}
+	}()
+}
+
+func (a *App) applyUIAutostart(want bool) {
+	if a.backend == nil {
+		return
+	}
+	go func() {
+		if want == a.backend.UIAutostartEnabled() {
+			return
+		}
+		if err := a.backend.SetUIAutostart(want); err != nil {
+			a.post(func() {
+				a.applyingConfig = true
+				defer func() { a.applyingConfig = false }()
+				a.cfgUIAutostart.Set(!want)
 			})
 			a.setNotice("err", err.Error())
 		}

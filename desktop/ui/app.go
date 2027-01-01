@@ -79,6 +79,7 @@ type App struct {
 	cfgEnableNATMap        *ui.Signal[bool]
 	cfgEnableBirthdayPunch *ui.Signal[bool]
 	cfgAutostart           *ui.Signal[bool]
+	cfgUIAutostart         *ui.Signal[bool]
 
 	updateState    *ui.Signal[string]
 	updateLatest   *ui.Signal[string]
@@ -139,6 +140,7 @@ func NewApp(backend Backend) *App {
 		cfgEnableNATMap:        ui.NewSignal(true),
 		cfgEnableBirthdayPunch: ui.NewSignal(true),
 		cfgAutostart:           ui.NewSignal(false),
+		cfgUIAutostart:         ui.NewSignal(false),
 		updateState:            ui.NewSignal("idle"),
 		updateLatest:           ui.NewSignal(""),
 		updateProgress:         ui.NewSignal(0.0),
@@ -233,7 +235,14 @@ func (a *App) loadInitial(ctx context.Context) {
 	}
 	if cfg, err := a.backend.LoadConfig(); err == nil {
 		a.applyConfigToSignals(cfg)
-		a.post(func() { a.cfgAutostart.Set(a.backend.AutostartEnabled()) })
+		auto := a.backend.AutostartEnabled()
+		uiAuto := a.backend.UIAutostartEnabled()
+		a.post(func() {
+			a.applyingConfig = true
+			defer func() { a.applyingConfig = false }()
+			a.cfgAutostart.Set(auto)
+			a.cfgUIAutostart.Set(uiAuto)
+		})
 		if !cfg.OnboardingCompleted {
 			a.openOnboarding(cfg)
 		}

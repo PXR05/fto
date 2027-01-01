@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"fto/internal/config"
 )
 
 func decodeUTF16LE(b []byte) (string, error) {
@@ -128,5 +130,25 @@ func TestRunRegValueFormat(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, `"`) || !strings.Contains(strings.ToLower(got), `conhost.exe"`) {
 		t.Fatalf("expected quoted conhost.exe prefix in runRegValue(), got %q", got)
+	}
+}
+
+func TestUIRunRegValueAndName(t *testing.T) {
+	orig := config.BuildChannel
+	defer func() { config.BuildChannel = orig }()
+
+	config.BuildChannel = "release"
+	if got := uiRunName(); got != "fto-ui" {
+		t.Fatalf("release uiRunName() = %q, want %q", got, "fto-ui")
+	}
+	config.BuildChannel = "dev"
+	if got := uiRunName(); got != "fto-ui-dev" {
+		t.Fatalf("dev uiRunName() = %q, want %q", got, "fto-ui-dev")
+	}
+
+	exePath := `C:\Program Files\FTO\fto-ui.exe`
+	want := `"C:\Program Files\FTO\fto-ui.exe" --tray`
+	if got := uiRunRegValue(exePath); got != want {
+		t.Fatalf("uiRunRegValue() = %q, want %q", got, want)
 	}
 }

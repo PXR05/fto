@@ -26,8 +26,10 @@ type fakeBackend struct {
 	hostedPaths    []string
 	sentReq        *app.SendRequest
 	sentTextReq    *app.SendTextRequest
-	autostart      bool
-	autostartCalls []bool
+	autostart        bool
+	autostartCalls   []bool
+	uiAutostart      bool
+	uiAutostartCalls []bool
 }
 
 func newFakeBackend() *fakeBackend {
@@ -208,6 +210,20 @@ func (f *fakeBackend) SetAutostart(enabled bool) error {
 	f.mu.Lock()
 	f.autostart = enabled
 	f.autostartCalls = append(f.autostartCalls, enabled)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeBackend) UIAutostartEnabled() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.uiAutostart
+}
+
+func (f *fakeBackend) SetUIAutostart(enabled bool) error {
+	f.mu.Lock()
+	f.uiAutostart = enabled
+	f.uiAutostartCalls = append(f.uiAutostartCalls, enabled)
 	f.mu.Unlock()
 	return nil
 }
@@ -592,6 +608,7 @@ func TestOnboardingDisableSignalingAndPair(t *testing.T) {
 	a.onboardingSignalEnabled.Set(false)
 	a.cfgDeviceName.Set("my-laptop")
 	a.cfgAutostart.Set(true)
+	a.cfgUIAutostart.Set(true)
 	a.finishOnboarding(true)
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -599,8 +616,9 @@ func TestOnboardingDisableSignalingAndPair(t *testing.T) {
 		fb.mu.Lock()
 		saved := fb.savedCfg
 		auto := fb.autostart
+		uiAuto := fb.uiAutostart
 		fb.mu.Unlock()
-		if saved != nil && auto {
+		if saved != nil && auto && uiAuto {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -610,12 +628,16 @@ func TestOnboardingDisableSignalingAndPair(t *testing.T) {
 	fb.mu.Lock()
 	saved := fb.savedCfg
 	auto := fb.autostart
+	uiAuto := fb.uiAutostart
 	fb.mu.Unlock()
 	if saved == nil {
 		t.Fatalf("expected SaveConfig to be called")
 	}
 	if !auto {
 		t.Fatalf("expected autostart to be enabled")
+	}
+	if !uiAuto {
+		t.Fatalf("expected UI autostart to be enabled")
 	}
 	if saved.SignalURL != "" {
 		t.Fatalf("expected empty SignalURL when turned off, got %q", saved.SignalURL)
@@ -634,6 +656,48 @@ func TestOnboardingDisableSignalingAndPair(t *testing.T) {
 	}
 	if !a.addPeerOpen.Peek() {
 		t.Fatalf("expected addPeerOpen to be true")
+	}
+}
+
+func TestApplyUIAutostart(t *testing.T) {
+	fb := newFakeBackend()
+	a := NewApp(fb)
+	a.applyUIAutostart(true)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		fb.mu.Lock()
+		enabled := fb.uiAutostart
+		calls := len(fb.uiAutostartCalls)
+		fb.mu.Unlock()
+		if enabled && calls == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	fb.mu.Lock()
+	enabled := fb.uiAutostart
+	calls := append([]bool(nil), fb.uiAutostartCalls...)
+	fb.mu.Unlock()
+	if !enabled || len(calls) != 1 || !calls[0] {
+		t.Fatalf("expected SetUIAutostart(true) to be called once, got enabled=%v calls=%v", enabled, calls)
+	}
+
+	a.applyUIAutostart(false)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		fb.mu.Lock()
+		enabled = fb.uiAutostart
+		calls = append([]bool(nil), fb.uiAutostartCalls...)
+		fb.mu.Unlock()
+		if !enabled && len(calls) == 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if enabled || len(calls) != 2 || calls[1] {
+		t.Fatalf("expected SetUIAutostart(false) to be called, got enabled=%v calls=%v", enabled, calls)
 	}
 }
 
