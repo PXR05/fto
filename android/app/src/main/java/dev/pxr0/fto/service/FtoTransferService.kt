@@ -31,6 +31,7 @@ import dev.pxr0.fto.util.isSafeWebUrl
 import dev.pxr0.fto.util.resolveSavedContentUri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -157,6 +158,8 @@ class FtoTransferService : Service() {
             var lastProgressNotifyMs = 0L
             var lastProgressKey = ""
             var lastInboxId = ""
+            var trackedTransferId: String? = null
+            var progressJob: Job? = null
             combine(
                 repo.transfers,
                 repo.inbox,
@@ -184,39 +187,69 @@ class FtoTransferService : Service() {
                 when {
                     activeTransfers.isNotEmpty() -> {
                         val first = activeTransfers.first()
-                        val now = android.os.SystemClock.elapsedRealtime()
-                        val key = "${first.id}:${first.state}"
-                        if (key != lastProgressKey || now - lastProgressNotifyMs >= 500L) {
-                            lastProgressKey = key
-                            lastProgressNotifyMs = now
+                        if (first.id != trackedTransferId || progressJob?.isActive != true) {
+                            progressJob?.cancel()
+                            trackedTransferId = first.id
+                            lastProgressKey = "${first.id}:${first.state}"
+                            lastProgressNotifyMs = android.os.SystemClock.elapsedRealtime()
                             nm.notify(TRANSFER_NOTIFICATION_ID, buildProgressNotification(first))
+                            val flow = repo.transferFlow(first.id)
+                            if (flow != null) {
+                                progressJob = scope.launch {
+                                    flow.collect { tp ->
+                                        if (!tp.isActive) return@collect
+                                        val now = android.os.SystemClock.elapsedRealtime()
+                                        val key = "${tp.id}:${tp.state}"
+                                        if (key != lastProgressKey || now - lastProgressNotifyMs >= 500L) {
+                                            lastProgressKey = key
+                                            lastProgressNotifyMs = now
+                                            nm.notify(TRANSFER_NOTIFICATION_ID, buildProgressNotification(tp))
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     oneOff != null -> {
+                        progressJob?.cancel()
+                        progressJob = null
+                        trackedTransferId = null
                         nm.notify(
                             TRANSFER_NOTIFICATION_ID,
                             buildIdleNotification("Waiting for receiver (${oneOff.code})", oneOff.transferId)
                         )
                     }
                     inbox.isNotEmpty() -> {
+                        progressJob?.cancel()
+                        progressJob = null
+                        trackedTransferId = null
                         nm.notify(
                             TRANSFER_NOTIFICATION_ID,
                             buildIdleNotification("Incoming file from ${inbox.first().peerName}")
                         )
                     }
                     listener -> {
+                        progressJob?.cancel()
+                        progressJob = null
+                        trackedTransferId = null
                         nm.notify(
                             TRANSFER_NOTIFICATION_ID,
                             buildIdleNotification(listenerSubtitle(), channelId = CHANNEL_LISTENER)
                         )
                     }
                     wakeup -> {
+                        progressJob?.cancel()
+                        progressJob = null
+                        trackedTransferId = null
                         nm.notify(
                             TRANSFER_NOTIFICATION_ID,
                             buildIdleNotification("Waiting for wake transfer", channelId = CHANNEL_LISTENER)
                         )
                     }
                     else -> {
+                        progressJob?.cancel()
+                        progressJob = null
+                        trackedTransferId = null
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         nm.cancel(TRANSFER_NOTIFICATION_ID)
                         isForeground = false
