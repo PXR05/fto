@@ -41,7 +41,7 @@
     deb: ".deb",
     rpm: ".rpm",
     appimage: "AppImage",
-    play: "Google Play",
+    // play: "Google Play",
     apk: "APK",
   };
   const pkgOptionsByOS = {
@@ -63,13 +63,13 @@
       { id: "binary", label: "CLI" },
     ],
     android: [
-      { id: "play", label: "Google Play" },
+      // { id: "play", label: "Google Play" },
       { id: "apk", label: "APK" },
     ],
   };
 
   function defaultPkgFor(os, distro) {
-    if (os === "android") return "play";
+    if (os === "android") return "apk";
     if (os === "linux") {
       if (["Ubuntu", "Debian", "Linux Mint", "Pop!_OS"].includes(distro)) return "deb";
       if (["Fedora", "openSUSE"].includes(distro)) return "rpm";
