@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,5 +154,47 @@ func TestSingleInstanceFocusExisting(t *testing.T) {
 	}
 	if tryForwardToRunningInstance(cfgDir, nil) {
 		t.Fatal("expected focus forward to ignore server without X-FTO-UI header")
+	}
+}
+
+func TestMacOSQuickActionBundle(t *testing.T) {
+	base := filepath.Join("..", "packaging", "macos")
+	infoPath := filepath.Join(base, "Send with FTO.workflow", "Contents", "Info.plist")
+	wflowPath := filepath.Join(base, "Send with FTO.workflow", "Contents", "document.wflow")
+	buildScriptPath := filepath.Join(base, "build-pkg.sh")
+
+	for _, p := range []string{infoPath, wflowPath} {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		var doc any
+		if err := xml.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("invalid XML in %s: %v", p, err)
+		}
+	}
+
+	infoRaw, _ := os.ReadFile(infoPath)
+	for _, want := range []string{"NSServices", "runWorkflowAsService", "Send with FTO", "public.item", "com.apple.finder"} {
+		if !strings.Contains(string(infoRaw), want) {
+			t.Fatalf("Info.plist missing %q", want)
+		}
+	}
+
+	wflowRaw, _ := os.ReadFile(wflowPath)
+	for _, want := range []string{"com.apple.Automator.servicesMenu", "com.apple.RunShellScript", "/usr/local/bin/fto-ui --send"} {
+		if !strings.Contains(string(wflowRaw), want) {
+			t.Fatalf("document.wflow missing %q", want)
+		}
+	}
+
+	scriptRaw, err := os.ReadFile(buildScriptPath)
+	if err != nil {
+		t.Fatalf("read build-pkg.sh: %v", err)
+	}
+	for _, want := range []string{"Send with FTO.workflow", "postinstall", "pbs -flush", "CFBundleDocumentTypes"} {
+		if !strings.Contains(string(scriptRaw), want) {
+			t.Fatalf("build-pkg.sh missing %q", want)
+		}
 	}
 }

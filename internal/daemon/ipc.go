@@ -36,6 +36,9 @@ type StatusResponse struct {
 	DeviceName        string    `json:"device_name"`
 	ListenAddr        string    `json:"listen_addr"`
 	LANEnabled        bool      `json:"lan_enabled"`
+	BLEEnabled        bool      `json:"ble_enabled,omitempty"`
+	BLEAvailable      bool      `json:"ble_available,omitempty"`
+	BLEStatus         string    `json:"ble_status,omitempty"`
 	SignalURL         string    `json:"signal_url,omitempty"`
 	SignalWSConnected bool      `json:"signal_ws_connected"`
 	OnlinePeers       int       `json:"online_peers"`

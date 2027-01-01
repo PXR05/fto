@@ -33,6 +33,7 @@ mkdir -p android/app/libs
 gomobile bind \
   -target=android/arm64,android/arm,android/amd64 \
   -androidapi 26 \
+  -ldflags="-checklinkname=0 -X fto/internal/config.BuildChannel=release" \
   -o android/app/libs/ftocore.aar \
   ./mobile
 ```

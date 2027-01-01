@@ -109,6 +109,7 @@ async function getFcmAccessToken(creds: FcmCredentials): Promise<string | null> 
     }),
   });
   if (!resp.ok) {
+    console.warn(`wake: oauth token failed status=${resp.status}`);
     return null;
   }
   const data = (await resp.json()) as { access_token?: string; expires_in?: number };
@@ -151,6 +152,7 @@ async function sendFcmWakePing(
     return "ok";
   }
   if (resp.status === 404) {
+    console.warn("wake: fcm endpoint 404 unregistered");
     return "unregistered";
   }
   try {
@@ -159,9 +161,11 @@ async function sendFcmWakePing(
     };
     const isUnregistered = body.error?.details?.some((d) => d.errorCode === "UNREGISTERED");
     if (isUnregistered) {
+      console.warn("wake: fcm endpoint unregistered");
       return "unregistered";
     }
   } catch {}
+  console.warn(`wake: fcm send failed status=${resp.status}`);
   return "error";
 }
 
@@ -248,6 +252,14 @@ interface InboxRow extends Record<string, SqlStorageValue> {
 
 interface MinExpRow extends Record<string, SqlStorageValue> {
   min_exp: number | null;
+}
+
+interface WebQueueRow extends Record<string, SqlStorageValue> {
+  msg_json: string;
+}
+
+interface WebMetaRow extends Record<string, SqlStorageValue> {
+  expires_at: number;
 }
 
 type ParseResult<T> =
@@ -489,6 +501,16 @@ export class SignalHub extends DurableObject<Env> {
           endpoint TEXT NOT NULL,
           updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS web_meta (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          expires_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS web_queue (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          target_role TEXT NOT NULL,
+          msg_json TEXT NOT NULL,
+          expires_at INTEGER NOT NULL
+        );
       `);
     });
   }
@@ -574,6 +596,63 @@ export class SignalHub extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client });
     }
 
+    if (pathname.startsWith("/v1/web/")) {
+      const role = (url.searchParams.get("role") || "").trim().toLowerCase();
+      if (role !== "sender" && role !== "receiver") {
+        return textResponse("invalid role\n", 400);
+      }
+      const tag = `web-${role}`;
+      const existing = this.ctx.getWebSockets(tag);
+      if (existing.length > 0) {
+        return textResponse(`${role} already connected\n`, 409);
+      }
+
+      const now = Date.now();
+      const expiresAt = now + SESSION_TTL_MS;
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO web_meta (id, expires_at) VALUES (1, ?)",
+        expiresAt,
+      );
+      await this.scheduleAlarm(expiresAt);
+
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server, [tag]);
+
+      const queued = this.ctx.storage.sql
+        .exec<WebQueueRow>(
+          "SELECT msg_json FROM web_queue WHERE target_role = ? AND expires_at > ? ORDER BY id ASC",
+          role,
+          now,
+        )
+        .toArray();
+      if (queued.length > 0) {
+        this.ctx.storage.sql.exec("DELETE FROM web_queue WHERE target_role = ?", role);
+        for (const row of queued) {
+          try {
+            server.send(row.msg_json);
+          } catch {
+            break;
+          }
+        }
+      }
+
+      if (role === "receiver") {
+        const joined = JSON.stringify({ type: "peer_joined" });
+        for (const sws of this.ctx.getWebSockets("web-sender")) {
+          try {
+            sws.send(joined);
+          } catch {}
+        }
+      } else if (this.ctx.getWebSockets("web-receiver").length > 0) {
+        try {
+          server.send(JSON.stringify({ type: "peer_joined" }));
+        } catch {}
+      }
+
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
     return textResponse("not found\n", 404);
   }
 
@@ -582,6 +661,48 @@ export class SignalHub extends DurableObject<Env> {
       try {
         ws.send("pong");
       } catch {}
+      return;
+    }
+    if (typeof message !== "string" || message.length > MAX_BODY_BYTES) {
+      return;
+    }
+    const tags = this.ctx.getTags(ws);
+    let targetRole: "sender" | "receiver" | null = null;
+    if (tags.includes("web-sender")) {
+      targetRole = "receiver";
+    } else if (tags.includes("web-receiver")) {
+      targetRole = "sender";
+    }
+    if (!targetRole) {
+      return;
+    }
+    let parsed: { type?: string };
+    try {
+      parsed = JSON.parse(message) as { type?: string };
+    } catch {
+      return;
+    }
+    const allowed = new Set(["offer", "answer", "candidate", "bye"]);
+    if (!parsed || typeof parsed.type !== "string" || !allowed.has(parsed.type)) {
+      return;
+    }
+    const targetSockets = this.ctx.getWebSockets(`web-${targetRole}`);
+    let delivered = false;
+    for (const tws of targetSockets) {
+      try {
+        tws.send(message);
+        delivered = true;
+      } catch {}
+    }
+    if (!delivered) {
+      const expiresAt = Date.now() + SESSION_TTL_MS;
+      this.ctx.storage.sql.exec(
+        "INSERT INTO web_queue (target_role, msg_json, expires_at) VALUES (?, ?, ?)",
+        targetRole,
+        message,
+        expiresAt,
+      );
+      await this.scheduleAlarm(expiresAt);
     }
   }
 
@@ -609,6 +730,8 @@ export class SignalHub extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM sessions WHERE expires_at <= ?", now);
     this.ctx.storage.sql.exec("DELETE FROM presence WHERE expires_at <= ?", now);
     this.ctx.storage.sql.exec("DELETE FROM inbox WHERE expires_at <= ?", now);
+    this.ctx.storage.sql.exec("DELETE FROM web_meta WHERE expires_at <= ?", now);
+    this.ctx.storage.sql.exec("DELETE FROM web_queue WHERE expires_at <= ?", now);
 
     const next: number[] = [];
     const s = this.ctx.storage.sql
@@ -631,6 +754,20 @@ export class SignalHub extends DurableObject<Env> {
       .exec<MinExpRow>("SELECT MIN(expires_at) AS min_exp FROM inbox")
       .toArray();
     if (i.length && i[0].min_exp != null) next.push(i[0].min_exp);
+    const wm = this.ctx.storage.sql
+      .exec<WebMetaRow>("SELECT expires_at FROM web_meta WHERE id = 1")
+      .toArray();
+    if (wm.length) {
+      next.push(wm[0].expires_at);
+    } else {
+      for (const tag of ["web-sender", "web-receiver"]) {
+        for (const ws of this.ctx.getWebSockets(tag)) {
+          try {
+            ws.close(1000, "session expired");
+          } catch {}
+        }
+      }
+    }
     if (next.length > 0) {
       await this.ctx.storage.setAlarm(Math.min(...next));
     }
@@ -804,21 +941,26 @@ export class SignalHub extends DurableObject<Env> {
       .exec<PushEndpointRow>("SELECT peer_id, provider, endpoint, updated_at FROM push_endpoints LIMIT 1")
       .toArray();
     if (rows.length === 0) {
+      console.log("wake: no push endpoint");
       return;
     }
     const row = rows[0];
     if (row.provider === "fcm") {
       const creds = resolveFcmCredentials(this.env);
       if (!creds) {
+        console.warn("wake: missing fcm creds");
         return;
       }
       this.lastWakeBySender.set(senderPeerID, now);
       try {
         const result = await sendFcmWakePing(creds, row.endpoint);
+        console.log(`wake: fcm result=${result}`);
         if (result === "unregistered") {
           this.ctx.storage.sql.exec("DELETE FROM push_endpoints WHERE peer_id = ?", row.peer_id);
         }
-      } catch {}
+      } catch (err) {
+        console.warn(`wake: fcm exception=${err instanceof Error ? err.name : "error"}`);
+      }
       return;
     }
     if (row.provider !== "unifiedpush") {
@@ -829,7 +971,7 @@ export class SignalHub extends DurableObject<Env> {
     }
     this.lastWakeBySender.set(senderPeerID, now);
     try {
-      await fetch(row.endpoint, {
+      const upResp = await fetch(row.endpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -838,7 +980,10 @@ export class SignalHub extends DurableObject<Env> {
         },
         body: JSON.stringify({ v: 1, t: "wake" }),
       });
-    } catch {}
+      console.log(`wake: unifiedpush status=${upResp.status}`);
+    } catch (err) {
+      console.warn(`wake: unifiedpush exception=${err instanceof Error ? err.name : "error"}`);
+    }
   }
 
   async enqueueConnect(req: ConnectRequest): Promise<void> {
@@ -999,6 +1144,18 @@ export default {
       const stub = env.SIGNAL_HUB.getByName(`peer:${targetID}`);
       await stub.enqueueConnect(req);
       return new Response(null, { status: 201 });
+    }
+
+    if (pathname.startsWith("/v1/web/")) {
+      if (request.method !== "GET") {
+        return textResponse("method not allowed\n", 405);
+      }
+      const code = normalizeCode(decodeURIComponent(pathname.slice("/v1/web/".length)));
+      if (!code || code.includes("/")) {
+        return textResponse("invalid session code\n", 400);
+      }
+      const stub = env.SIGNAL_HUB.getByName(`web:${code}`);
+      return stub.fetch(request);
     }
 
     if (pathname.startsWith("/v1/ws/")) {

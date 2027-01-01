@@ -18,13 +18,17 @@ import (
 type App struct {
 	backend Backend
 
-	mu           sync.Mutex
-	win          *mygo.Window
-	uiCtx        *ui.Context
-	rootCtx      context.Context
-	onNotify     func(title, body string)
-	onRelaunch   func()
-	seenInbox    map[string]struct{}
+	mu                 sync.Mutex
+	win                *mygo.Window
+	quickDropWin       *mygo.Window
+	uiCtx              *ui.Context
+	rootCtx            context.Context
+	onNotify           func(title, body string)
+	onRelaunch         func()
+	onTrayChanged      func(app.StatusSnapshot, []app.PeerView)
+	onQuickDropDismiss func()
+	readClipboard      func() (string, error)
+	seenInbox          map[string]struct{}
 	notifiedDone map[string]struct{}
 	activeOneOf    *OneOffHandle
 	oneOffGen      uint64
@@ -71,6 +75,7 @@ type App struct {
 	cfgSignalURL           *ui.Signal[string]
 	cfgDiscoverable        *ui.Signal[bool]
 	cfgEnableLAN           *ui.Signal[bool]
+	cfgEnableBLE           *ui.Signal[bool]
 	cfgEnableNATMap        *ui.Signal[bool]
 	cfgEnableBirthdayPunch *ui.Signal[bool]
 	cfgAutostart           *ui.Signal[bool]
@@ -130,6 +135,7 @@ func NewApp(backend Backend) *App {
 		cfgSignalURL:           ui.NewSignal(""),
 		cfgDiscoverable:        ui.NewSignal(true),
 		cfgEnableLAN:           ui.NewSignal(true),
+		cfgEnableBLE:           ui.NewSignal(false),
 		cfgEnableNATMap:        ui.NewSignal(true),
 		cfgEnableBirthdayPunch: ui.NewSignal(true),
 		cfgAutostart:           ui.NewSignal(false),
@@ -214,7 +220,10 @@ func (a *App) Start(ctx context.Context) {
 
 func (a *App) loadInitial(ctx context.Context) {
 	if st, err := a.backend.Status(ctx); err == nil {
-		a.post(func() { a.status.Set(st) })
+		a.post(func() {
+			a.status.Set(st)
+			a.notifyTrayChanged()
+		})
 	}
 	if ps, err := a.backend.Peers(ctx); err == nil {
 		a.setPeers(ps)
@@ -248,6 +257,7 @@ func (a *App) applyConfigToSignals(cfg config.DaemonConfig) {
 		a.cfgSignalURL.Set(cfg.SignalURL)
 		a.cfgDiscoverable.Set(cfg.Discoverable)
 		a.cfgEnableLAN.Set(cfg.EnableLAN)
+		a.cfgEnableBLE.Set(cfg.EnableBLE)
 		a.cfgEnableNATMap.Set(cfg.EnableNATMap)
 		a.cfgEnableBirthdayPunch.Set(cfg.EnableBirthdayPunch)
 	})
@@ -299,7 +309,10 @@ func (a *App) handleEvent(ev app.Event) {
 		}
 	case app.EventDaemonStatus:
 		if st, ok := decodeEventPayload[app.StatusSnapshot](ev.Data); ok {
-			a.post(func() { a.status.Set(st) })
+			a.post(func() {
+				a.status.Set(st)
+				a.notifyTrayChanged()
+			})
 		}
 	case app.EventError:
 		if payload, ok := decodeEventPayload[app.ErrorEvent](ev.Data); ok {
@@ -404,6 +417,7 @@ func (a *App) setPeers(ps []app.PeerView) {
 		if a.targetPeer.Peek() == "" && len(norm) > 0 {
 			a.targetPeer.Set(norm[0].ID)
 		}
+		a.notifyTrayChanged()
 	})
 }
 

@@ -1,5 +1,6 @@
 package dev.pxr0.fto.ui
 
+import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -109,7 +110,8 @@ fun SendScreen(
     onSendToPeer: (String, Boolean) -> Unit,
     onHostOneOff: (Boolean) -> Unit,
     onCancelOneOff: () -> Unit,
-    onCancelTransfer: (String) -> Unit
+    onCancelTransfer: (String) -> Unit,
+    onHostWebShare: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var compress by remember { mutableStateOf(false) }
@@ -161,6 +163,7 @@ fun SendScreen(
         when (state) {
             SendViewMode.CODE -> {
                 val session = oneOffSession
+                val isWebMode = session?.ticket?.startsWith("https://") == true
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -177,6 +180,51 @@ fun SendScreen(
                         activeTx != null -> 2
                         session != null -> 1
                         else -> 0
+                    }
+                    if (activeTx == null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(FtoColors.Surface)
+                                .border(1.dp, FtoColors.Line, RoundedCornerShape(12.dp))
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(false to "Code", true to "Web link").forEach { (webOption, label) ->
+                                val selected = isWebMode == webOption
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) FtoColors.Accent.copy(alpha = 0.14f) else FtoColors.Surface)
+                                        .border(
+                                            1.dp,
+                                            if (selected) FtoColors.Accent else FtoColors.Surface,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable(enabled = !selected) {
+                                            if (webOption) {
+                                                onHostWebShare()
+                                            } else {
+                                                onHostOneOff(compress)
+                                            }
+                                        }
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontFamily = FontSatoshi,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 13.sp,
+                                        color = if (selected) FtoColors.Accent else FtoColors.Muted,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
                     AnimatedContent(
                         targetState = codePhase,
@@ -221,6 +269,15 @@ fun SendScreen(
                                         letterSpacing = MonoCodeTracking,
                                         color = FtoColors.Accent
                                     )
+                                    if (isWebMode) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = "Open in browser",
+                                            fontFamily = FontSatoshi,
+                                            fontSize = 13.sp,
+                                            color = FtoColors.Muted
+                                        )
+                                    }
                                 }
                                 else -> if (activeTx != null) {
                                     val txProgress = when {
@@ -318,11 +375,33 @@ fun SendScreen(
                             }
                             session != null -> {
                                 FtoSecondaryButton(
-                                    text = "Copy code",
+                                    text = if (isWebMode) "Copy link" else "Copy code",
                                     icon = FtoIcons.Copy,
-                                    onClick = { context.copyText("FTO code", session.code) },
+                                    onClick = {
+                                        if (isWebMode) {
+                                            context.copyText("FTO web link", session.ticket)
+                                        } else {
+                                            context.copyText("FTO code", session.code)
+                                        }
+                                    },
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (isWebMode) {
+                                    FtoSecondaryButton(
+                                        text = "Share",
+                                        icon = FtoIcons.Send,
+                                        onClick = {
+                                            runCatching {
+                                                val send = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_TEXT, session.ticket)
+                                                }
+                                                context.startActivity(Intent.createChooser(send, "Share link"))
+                                            }
+                                        },
+                                        height = 52.dp
+                                    )
+                                }
                                 FtoDangerButton(
                                     text = "Cancel",
                                     onClick = onCancelOneOff,

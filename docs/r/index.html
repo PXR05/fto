@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FTO - Receive</title>
+  <meta name="description" content="Direct P2P file receive over WebRTC." />
+  <meta name="theme-color" content="#090a0c" />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./receiver.js" defer></script>
+</head>
+
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="../" aria-label="FTO home">
+        <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <path d="M12 12h40v8H20v8h24v8H20v16h-8V12Z" fill="currentColor" />
+          <rect x="44" y="44" width="8" height="8" fill="#d9ff4d" />
+        </svg>
+        <span class="brand-name">FTO</span>
+      </a>
+    </div>
+  </header>
+
+  <main class="shell stage">
+    <section class="card" aria-live="polite">
+      <div class="status-row">
+        <span class="status-label" id="status-label">Connecting to sender…</span>
+      </div>
+
+      <h1 id="headline">Waiting for peer</h1>
+      <p class="subcopy" id="subcopy">
+        Key stays in the URL fragment.
+      </p>
+
+      <div class="meta-panel" id="meta-panel" hidden>
+        <div class="meta-head">
+          <span class="meta-sender" id="sender-name">FTO device</span>
+          <span class="meta-total mono" id="total-size">0 B</span>
+        </div>
+        <ul class="file-list" id="file-list"></ul>
+      </div>
+
+      <div class="progress-wrap" id="progress-wrap" hidden>
+        <progress id="progress-bar" max="100" aria-label="Transfer progress"></progress>
+        <div class="progress-meta mono">
+          <span id="progress-bytes">0 B / 0 B</span>
+          <span id="progress-speed">--</span>
+        </div>
+      </div>
+
+      <div class="actions" id="actions" hidden>
+        <button type="button" class="btn btn-primary" id="accept-btn">Accept &amp; Save</button>
+        <button type="button" class="btn btn-secondary" id="decline-btn">Decline</button>
+      </div>
+
+      <p class="error-msg" id="error-msg" hidden></p>
+    </section>
+
+    <p class="footnote">
+      Direct P2P over WebRTC DataChannel.
+    </p>
+  </main>
+</body>
+
+</html>

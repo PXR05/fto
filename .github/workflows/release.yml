@@ -353,7 +353,7 @@ jobs:
           gomobile init
           mkdir -p android/app/libs
           VERSION="${{ needs.build.outputs.version }}"
-          LDFLAGS="-s -w -checklinkname=0 -X fto/internal/cli.Version=${VERSION} -X fto/internal/config.BuildChannel=release"
+          LDFLAGS="-checklinkname=0 -X fto/internal/cli.Version=${VERSION} -X fto/internal/config.BuildChannel=release"
           gomobile bind \
             -target=android/arm64,android/arm,android/amd64 \
             -androidapi 26 \
@@ -423,6 +423,14 @@ jobs:
             ./gradlew bundleGmsRelease \
               -PftoVersionName="${{ needs.build.outputs.version }}" \
               --no-daemon
+            python3 -c '
+            import sys, zipfile
+            with zipfile.ZipFile("app/build/outputs/bundle/gmsRelease/app-gms-release.aab") as z:
+                syms = [n for n in z.namelist() if n.startswith("BUNDLE-METADATA/com.android.tools.build.debugsymbols/") and n.endswith((".so.dbg", ".so.sym"))]
+            if not syms:
+                sys.exit("ERROR: No native debug symbols found in AAB")
+            print("Embedded native debug symbols:", syms)
+            '
             mkdir -p ../dist-play
             cp app/build/outputs/bundle/gmsRelease/app-gms-release.aab ../dist-play/fto-android-play.aab
           else

@@ -228,6 +228,19 @@ func (d *Daemon) startDiscoveryLocked(parent context.Context, quicPort int) {
 		providers = append(providers, sigProv)
 	}
 	bleProv := discovery.NewBLEProvider(discovery.BLEProviderOptions{
+		Enabled:          cfg.EnableBLE,
+		LocalFingerprint: d.identity.Fingerprint[:],
+		SavedFingerprints: func() []string {
+			list := d.store.List()
+			fps := make([]string, 0, len(list))
+			for _, p := range list {
+				if p.Fingerprint != "" {
+					fps = append(fps, p.Fingerprint)
+				}
+			}
+			return fps
+		},
+		QUICPort: quicPort,
 		OnPeerSeen: func(info discovery.PeerInfo) {
 			if _, ok := d.store.GetByFingerprint(info.Fingerprint); ok {
 				_ = d.store.UpdateLastSeen(info.Fingerprint, info.Addrs, info.LastSeen)
@@ -279,6 +292,7 @@ func (d *Daemon) ReloadConfig(newCfg config.DaemonConfig) error {
 	discoveryChanged := oldCfg.DeviceName != newCfg.DeviceName ||
 		oldCfg.Discoverable != newCfg.Discoverable ||
 		oldCfg.EnableLAN != newCfg.EnableLAN ||
+		oldCfg.EnableBLE != newCfg.EnableBLE ||
 		oldCfg.LANDiscoveryPort != newCfg.LANDiscoveryPort ||
 		oldCfg.SignalURL != newCfg.SignalURL
 	signalChanged := oldCfg.SignalURL != newCfg.SignalURL ||
@@ -466,7 +480,13 @@ func (d *Daemon) Status() StatusResponse {
 	d.mu.Lock()
 	inboxCount := len(d.inbox)
 	ver := d.version
+	ble := d.ble
+	bleEnabled := d.cfg.EnableBLE
 	d.mu.Unlock()
+	bleAvail, bleStatus := false, "Unavailable"
+	if ble != nil {
+		bleAvail, bleStatus = ble.Status()
+	}
 	return StatusResponse{
 		Running:           true,
 		Version:           ver,
@@ -475,6 +495,9 @@ func (d *Daemon) Status() StatusResponse {
 		DeviceName:        d.cfg.DeviceName,
 		ListenAddr:        d.ListenAddr(),
 		LANEnabled:        d.cfg.EnableLAN && d.lan != nil,
+		BLEEnabled:        bleEnabled,
+		BLEAvailable:      bleAvail,
+		BLEStatus:         bleStatus,
 		SignalURL:         d.cfg.SignalURL,
 		SignalWSConnected: d.signalConnected.Load(),
 		OnlinePeers:       online,
@@ -1734,7 +1757,7 @@ func (d *Daemon) connectPeer(ctx context.Context, peer peers.Peer, compress, all
 			_ = host.Close()
 			return nil, "", nil, fmt.Errorf("signal connect request: %w", serr)
 		}
-		waitCtx, waitCancel := context.WithTimeout(ctx, 12*time.Second)
+		waitCtx, waitCancel := context.WithTimeout(ctx, 25*time.Second)
 		sess, token, werr := host.Wait(waitCtx)
 		waitCancel()
 		if werr != nil {

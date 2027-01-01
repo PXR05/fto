@@ -84,6 +84,65 @@ class FtoRepository private constructor(private val context: Context) {
     @Volatile
     private var showcaseMode = false
     @Volatile
+    private var activeWebTransferId: String? = null
+
+    private fun clearActiveShareSession(): Pair<mobile.OneOffHostHandle?, String?> {
+        oneOffGen++
+        val handle = activeOneOffHandle
+        val webId = activeWebTransferId
+        activeOneOffHandle = null
+        activeWebTransferId = null
+        return handle to webId
+    }
+
+    private suspend fun closeShareResources(handle: mobile.OneOffHostHandle?, webId: String?) {
+        runCatching { handle?.close() }
+        if (!webId.isNullOrBlank()) {
+            runCatching { engine?.cancelTransfer(webId) }
+        }
+    }
+
+    fun hostWebShare() {
+        val files = _selectedFiles.value
+        if (files.isEmpty()) {
+            _notice.value = "Select files first"
+            return
+        }
+        val (prevHandle, prevWebId) = clearActiveShareSession()
+        val gen = oneOffGen
+        scope.launch(Dispatchers.IO) {
+            closeShareResources(prevHandle, prevWebId)
+            _oneOffLoading.value = true
+            _oneOffSession.value = null
+            runCatching {
+                val eng = engine ?: error("Engine unavailable")
+                val batch = safBridge.buildTransferBatch(files)
+                val raw = eng.hostWebShare(batch)
+                val o = JSONObject(raw)
+                val url = o.optString("url")
+                val code = o.optString("code")
+                val tid = o.optString("transfer_id")
+                val qr = url.toByteArray(Charsets.UTF_8)
+                if (oneOffGen == gen) {
+                    activeWebTransferId = tid
+                    _oneOffSession.value = OneOffSessionState(
+                        transferId = tid,
+                        code = code,
+                        ticket = url,
+                        qrPayload = qr
+                    )
+                } else if (tid.isNotBlank()) {
+                    runCatching { eng.cancelTransfer(tid) }
+                }
+            }.onFailure {
+                _notice.value = it.cause?.message ?: it.message ?: "Web link sharing unavailable"
+            }
+            if (oneOffGen == gen) {
+                _oneOffLoading.value = false
+            }
+        }
+    }
+    @Volatile
     private var started = false
     private val pendingTransfers = java.util.concurrent.ConcurrentHashMap<String, TransferProgress>()
     private val transferFlows = java.util.concurrent.ConcurrentHashMap<String, MutableStateFlow<TransferProgress>>()
@@ -298,10 +357,11 @@ class FtoRepository private constructor(private val context: Context) {
             .putString("push_provider", provider)
             .putString("push_endpoint", endpoint)
             .apply()
-        _pushStatus.value = formatPushStatus(provider, synced = true)
+        _pushStatus.value = formatPushStatus(provider, synced = false)
         scope.launch {
             val eng = engine ?: return@launch
             runCatching { eng.registerPushEndpoint(provider, endpoint) }
+                .onSuccess { _pushStatus.value = formatPushStatus(provider, synced = true) }
                 .onFailure { _pushStatus.value = formatPushStatus(provider, synced = false) }
         }
     }
@@ -497,13 +557,14 @@ class FtoRepository private constructor(private val context: Context) {
             _notice.value = "Select files first"
             return
         }
-        val gen = ++oneOffGen
+        val (prevHandle, prevWebId) = clearActiveShareSession()
+        val gen = oneOffGen
         _oneOffLoading.value = true
         _oneOffSession.value = null
         scope.launch {
             FtoTransferService.ensureRunning(context)
             try {
-                activeOneOffHandle?.let { runCatching { it.close() } }
+                closeShareResources(prevHandle, prevWebId)
                 val batch = safBridge.buildTransferBatch(files)
                 val handle = eng.hostOneOffBatch(batch, compress)
                 if (oneOffGen != gen) {
@@ -542,13 +603,11 @@ class FtoRepository private constructor(private val context: Context) {
         }
     }
     fun cancelOneOffHost() {
-        oneOffGen++
-        val handle = activeOneOffHandle
-        activeOneOffHandle = null
+        val (handle, prevWebId) = clearActiveShareSession()
         _oneOffLoading.value = false
         _oneOffSession.value = null
         scope.launch {
-            runCatching { handle?.close() }
+            closeShareResources(handle, prevWebId)
         }
     }
     fun joinOneOff(codeOrTicket: String) {

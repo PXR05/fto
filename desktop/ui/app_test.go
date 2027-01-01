@@ -25,6 +25,7 @@ type fakeBackend struct {
 	respondedAllow bool
 	hostedPaths    []string
 	sentReq        *app.SendRequest
+	sentTextReq    *app.SendTextRequest
 	autostart      bool
 	autostartCalls []bool
 }
@@ -87,6 +88,10 @@ func (f *fakeBackend) RemovePeer(_ context.Context, _ string) error             
 func (f *fakeBackend) SetTrustTier(_ context.Context, _ string, _ string) error      { return nil }
 func (f *fakeBackend) RespondTrustRequest(_ context.Context, _ string, _ bool) error { return nil }
 func (f *fakeBackend) SendText(_ context.Context, req app.SendTextRequest) (*app.SendResult, error) {
+	f.mu.Lock()
+	cp := req
+	f.sentTextReq = &cp
+	f.mu.Unlock()
 	return &app.SendResult{PeerName: req.To, BytesSent: int64(len(req.Text))}, nil
 }
 func (f *fakeBackend) Prewarm(_ context.Context) {}
@@ -157,6 +162,10 @@ func (f *fakeBackend) HostOneOff(_ context.Context, paths []string, _ bool) (*On
 	}, nil
 }
 
+func (f *fakeBackend) HostWebShare(ctx context.Context, paths []string) (*OneOffHandle, error) {
+	return f.HostOneOff(ctx, paths, false)
+}
+
 func (f *fakeBackend) JoinOneOff(_ context.Context, _ string, _ func(app.TransferProgressEvent)) (*app.ReceiveResult, error) {
 	return &app.ReceiveResult{
 		TransferID:       "rx-1",
@@ -202,6 +211,7 @@ func (f *fakeBackend) SetAutostart(enabled bool) error {
 	f.mu.Unlock()
 	return nil
 }
+func (f *fakeBackend) RestartDaemon(_ context.Context) error { return nil }
 
 func (f *fakeBackend) Close() error { return nil }
 
@@ -624,5 +634,101 @@ func TestOnboardingDisableSignalingAndPair(t *testing.T) {
 	}
 	if !a.addPeerOpen.Peek() {
 		t.Fatalf("expected addPeerOpen to be true")
+	}
+}
+
+func TestRankTrayPeers(t *testing.T) {
+	input := []app.PeerView{
+		{ID: "offline", Name: "alpha", Trusted: true, Online: false, TrustTier: "self"},
+		{ID: "untrusted", Name: "beta", Trusted: false, Online: true, TrustTier: "self"},
+		{ID: "ask1", Name: "zoe", Trusted: true, Online: true, TrustTier: "ask"},
+		{ID: "tr2", Name: "macbook", Trusted: true, Online: true, TrustTier: "trusted"},
+		{ID: "tr1", Name: "desktop", Trusted: true, Online: true, TrustTier: "trusted"},
+		{ID: "s2", Name: "phone", Trusted: true, Online: true, TrustTier: "self"},
+		{ID: "s1", Name: "ipad", Trusted: true, Online: true, TrustTier: "self"},
+		{ID: "tr3", Name: "server", Trusted: true, Online: true, TrustTier: "trusted"},
+	}
+	got := RankTrayPeers(input, 5)
+	if len(got) != 5 {
+		t.Fatalf("expected 5 peers, got %d", len(got))
+	}
+	wantIDs := []string{"s1", "s2", "tr1", "tr2", "tr3"}
+	for i, want := range wantIDs {
+		if got[i].ID != want {
+			t.Fatalf("rank[%d] = %q, want %q", i, got[i].ID, want)
+		}
+	}
+}
+
+func TestSendClipboardToPeer(t *testing.T) {
+	fb := newFakeBackend()
+	a := NewApp(fb)
+
+	a.readClipboard = func() (string, error) { return "hello world", nil }
+	if err := a.SendClipboardToPeer("peer-2"); err != nil {
+		t.Fatalf("plain text clipboard send failed: %v", err)
+	}
+	fb.mu.Lock()
+	got := fb.sentTextReq
+	fb.mu.Unlock()
+	if got == nil || got.Text != "hello world" || got.IsURL {
+		t.Fatalf("unexpected plain text request: %+v", got)
+	}
+
+	a.readClipboard = func() (string, error) { return "https://fto.pxr0.dev", nil }
+	if err := a.SendClipboardToPeer("peer-2"); err != nil {
+		t.Fatalf("url clipboard send failed: %v", err)
+	}
+	fb.mu.Lock()
+	got = fb.sentTextReq
+	fb.mu.Unlock()
+	if got == nil || got.Text != "https://fto.pxr0.dev" || !got.IsURL {
+		t.Fatalf("unexpected url request: %+v", got)
+	}
+
+	a.readClipboard = func() (string, error) { return "javascript:alert(1)", nil }
+	if err := a.SendClipboardToPeer("peer-2"); err != nil {
+		t.Fatalf("javascript clipboard send failed: %v", err)
+	}
+	fb.mu.Lock()
+	got = fb.sentTextReq
+	fb.mu.Unlock()
+	if got == nil || got.IsURL {
+		t.Fatalf("non-http(s) scheme must not be flagged as URL: %+v", got)
+	}
+}
+
+func TestQuickDropDispatchesAndDismisses(t *testing.T) {
+	fb := newFakeBackend()
+	a := NewApp(fb)
+	tt := ui.NewTester(a.ViewQuickDrop, 340, 240)
+	defer tt.Close()
+	a.setPeers([]app.PeerView{
+		{ID: "peer-self", Name: "pixel-9", Trusted: true, Online: true, TrustTier: "self"},
+	})
+	tt.Frame()
+
+	dismissed := false
+	a.SetOnQuickDropDismiss(func() { dismissed = true })
+	a.handleQuickDropFiles("peer-self", []string{"/tmp/report.pdf"})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		fb.mu.Lock()
+		req := fb.sentReq
+		fb.mu.Unlock()
+		if req != nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	fb.mu.Lock()
+	req := fb.sentReq
+	fb.mu.Unlock()
+	if req == nil || req.To != "peer-self" || len(req.Paths) != 1 || req.Paths[0] != "/tmp/report.pdf" {
+		t.Fatalf("unexpected quick-drop request: %+v", req)
+	}
+	if !dismissed {
+		t.Fatal("expected quick drop window to dismiss after drop")
 	}
 }

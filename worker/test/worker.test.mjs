@@ -255,3 +255,56 @@ test("POST/DELETE /v1/push/register validates auth and blocks SSRF endpoints", a
   });
   assert.equal(res.status, 204);
 });
+
+test("WS /v1/web/:code relays SDP/ICE between sender and receiver and rejects duplicate roles", async () => {
+  const wsBase = BASE.replace(/^http/, "ws");
+  const code = `web-${Date.now().toString(36)}`;
+
+  const openWS = (url) =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket(url);
+      ws.addEventListener("open", () => resolve(ws), { once: true });
+      ws.addEventListener("error", (ev) => reject(ev.error || new Error("ws error")), { once: true });
+    });
+
+  const nextMsg = (ws, timeoutMs = 4000) =>
+    new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("ws message timeout")), timeoutMs);
+      ws.addEventListener(
+        "message",
+        (ev) => {
+          clearTimeout(t);
+          resolve(JSON.parse(String(ev.data)));
+        },
+        { once: true },
+      );
+    });
+
+  const sender = await openWS(`${wsBase}/v1/web/${code}?role=sender`);
+  try {
+    await assert.rejects(() => openWS(`${wsBase}/v1/web/${code}?role=sender`));
+
+    const joinedPromise = nextMsg(sender);
+    const receiver = await openWS(`${wsBase}/v1/web/${code}?role=receiver`);
+    try {
+      const joined = await joinedPromise;
+      assert.equal(joined.type, "peer_joined");
+
+      const offerPromise = nextMsg(receiver);
+      sender.send(JSON.stringify({ type: "offer", sdp: "v=0-offer" }));
+      assert.deepEqual(await offerPromise, { type: "offer", sdp: "v=0-offer" });
+
+      const answerPromise = nextMsg(sender);
+      receiver.send(JSON.stringify({ type: "answer", sdp: "v=0-answer" }));
+      assert.deepEqual(await answerPromise, { type: "answer", sdp: "v=0-answer" });
+
+      const candPromise = nextMsg(receiver);
+      sender.send(JSON.stringify({ type: "candidate", candidate: { candidate: "cand:1" } }));
+      assert.deepEqual(await candPromise, { type: "candidate", candidate: { candidate: "cand:1" } });
+    } finally {
+      receiver.close();
+    }
+  } finally {
+    sender.close();
+  }
+});

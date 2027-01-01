@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"fto/internal/app"
 
@@ -266,8 +267,12 @@ func (a *App) viewOneOffPanel() {
 							}, styleSecondaryBtn, s.Grow(1))
 						})
 						ui.Show(func() bool { return a.oneOffTicket.Get() != "" }, func() {
-							iconButton(iconCopy, 13, "Ticket", func() {
-								a.copyText(a.oneOffTicket.Peek(), "Ticket")
+							label := "Ticket"
+							if strings.HasPrefix(a.oneOffTicket.Get(), "https://") {
+								label = "Link"
+							}
+							iconButton(iconCopy, 13, label, func() {
+								a.copyText(a.oneOffTicket.Peek(), label)
 							}, styleSecondaryBtn, s.Grow(1))
 						})
 					})
@@ -319,6 +324,13 @@ func (a *App) viewSendTargets() {
 			ui.Icon(iconQR).Style(s.Width(20), s.Height(20))
 			ui.Text("Create transfer code").Style(s.Font(fontDisplay), s.FontSize(14), s.FontWeight(s.Bold), s.Grow(1))
 			ui.Icon(iconSend).Style(s.Width(16), s.Height(16))
+		})
+		ui.ButtonBase().OnClick(func() {
+			a.startWebShareHost()
+		}).Style(styleActionCard, s.Width(s.Fill), s.PaddingX(12), s.PaddingY(10), s.Gap(10)).Children(func() {
+			ui.Icon(iconLink).Style(s.Width(16), s.Height(16), s.TextColor(colorMuted))
+			ui.Text("Web link").Style(s.Font(fontDisplay), s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(colorInk), s.Grow(1))
+			ui.Text("browser").Style(styleMonoDim)
 		})
 	})
 }
@@ -388,6 +400,19 @@ func (a *App) startOneOffHost() {
 	a.launchOneOffHost()
 }
 
+func (a *App) startWebShareHost() {
+	if a.backend == nil || a.oneOffActive.Peek() {
+		return
+	}
+	paths := append([]string(nil), a.selectedPaths.Peek()...)
+	if len(paths) == 0 {
+		return
+	}
+	a.launchShareHost(func(ctx context.Context) (*OneOffHandle, error) {
+		return a.backend.HostWebShare(ctx, paths)
+	})
+}
+
 func (a *App) invalidateOneOff() *OneOffHandle {
 	a.mu.Lock()
 	a.oneOffGen++
@@ -422,6 +447,12 @@ func (a *App) launchOneOffHost() {
 		return
 	}
 	compress := a.compress.Peek()
+	a.launchShareHost(func(ctx context.Context) (*OneOffHandle, error) {
+		return a.backend.HostOneOff(ctx, paths, compress)
+	})
+}
+
+func (a *App) launchShareHost(hostFn func(context.Context) (*OneOffHandle, error)) {
 	a.mu.Lock()
 	a.oneOffGen++
 	gen := a.oneOffGen
@@ -430,7 +461,7 @@ func (a *App) launchOneOffHost() {
 	a.resetOneOffSignals(true)
 
 	go func() {
-		handle, err := a.backend.HostOneOff(a.ctx(), paths, compress)
+		handle, err := hostFn(a.ctx())
 		if err != nil {
 			a.mu.Lock()
 			stale := a.oneOffGen != gen

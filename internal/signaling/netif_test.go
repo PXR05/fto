@@ -120,3 +120,24 @@ func TestClassifyP2PAndRejectLinkLocal(t *testing.T) {
 		t.Fatalf("expected DirectIPP2P ranked first, got %+v", ranked)
 	}
 }
+
+func TestDirectIPsForRelayExcludesP2PAndLinkLocal(t *testing.T) {
+	defer SetDirectIPsProvider(nil)
+	SetDirectIPsProvider(func() []DirectIP {
+		return []DirectIP{
+			{IP: net.ParseIP("192.168.49.1"), Kind: DirectIPP2P, Interface: "p2p-wlan0-0"},
+			{IP: net.ParseIP("169.254.1.2"), Kind: DirectIPLAN, Interface: "eth0"},
+			{IP: net.ParseIP("192.168.1.42"), Kind: DirectIPLAN, Interface: "wlan0"},
+			{IP: net.ParseIP("100.64.0.10"), Kind: DirectIPOverlayV4, Interface: "tailscale0"},
+		}
+	})
+	got := DirectIPsForRelay()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 relay-safe IPs, got %d: %+v", len(got), got)
+	}
+	for _, e := range got {
+		if IsP2PIP(e.IP) || e.Kind == DirectIPP2P || e.IP.IsLinkLocalUnicast() {
+			t.Fatalf("relay IPs must exclude P2P and link-local: %+v", e)
+		}
+	}
+}

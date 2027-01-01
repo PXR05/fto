@@ -26,12 +26,13 @@ type DaemonConfig struct {
 	OutputDir           string `json:"output_dir"`
 	Policy              string `json:"policy"`
 	Discoverable        bool   `json:"discoverable"`
-	EnableLAN           bool   `json:"enable_lan"`
-	EnableNATMap        bool   `json:"enable_nat_map"`
+	EnableLAN             bool   `json:"enable_lan"`
+	EnableBLE             bool   `json:"enable_ble,omitempty"`
+	EnableNATMap          bool   `json:"enable_nat_map"`
 	EnableBirthdayPunch bool   `json:"enable_birthday_punch"`
 	BirthdaySockets     int    `json:"birthday_sockets,omitempty"`
-	SignalURL           string `json:"signal_url"`
-	OnboardingCompleted bool   `json:"onboarding_completed,omitempty"`
+	SignalURL             string `json:"signal_url"`
+	OnboardingCompleted   bool   `json:"onboarding_completed,omitempty"`
 }
 
 func ConfigDir() (string, error) {
@@ -73,8 +74,8 @@ func DefaultDaemonConfig() DaemonConfig {
 		EnableLAN:           true,
 		EnableNATMap:        true,
 		EnableBirthdayPunch: true,
-		BirthdaySockets:     DefaultBirthdaySockets,
-		SignalURL:           Default().SignalURL,
+		BirthdaySockets:       DefaultBirthdaySockets,
+		SignalURL:             Default().SignalURL,
 	}
 }
 

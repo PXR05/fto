@@ -64,6 +64,7 @@ type Backend interface {
 	RespondInbox(ctx context.Context, id string, accept bool, destDir string) error
 	SendToPeer(ctx context.Context, req app.SendRequest) (*app.SendResult, error)
 	HostOneOff(ctx context.Context, paths []string, compress bool) (*OneOffHandle, error)
+	HostWebShare(ctx context.Context, paths []string) (*OneOffHandle, error)
 	JoinOneOff(ctx context.Context, codeOrTicket string, onProgress func(app.TransferProgressEvent)) (*app.ReceiveResult, error)
 	CancelTransfer(ctx context.Context, transferID string) error
 	Subscribe(ctx context.Context) (<-chan app.Event, func(), error)
@@ -71,6 +72,7 @@ type Backend interface {
 	SaveConfig(cfg config.DaemonConfig) error
 	AutostartEnabled() bool
 	SetAutostart(enabled bool) error
+	RestartDaemon(ctx context.Context) error
 	Close() error
 }
 
@@ -233,6 +235,24 @@ func (b *localBackend) HostOneOff(ctx context.Context, paths []string, compress 
 	}, nil
 }
 
+func (b *localBackend) HostWebShare(ctx context.Context, paths []string) (*OneOffHandle, error) {
+	sources, err := buildPathSources(paths)
+	if err != nil {
+		return nil, err
+	}
+	h, err := b.engine.HostWebShare(ctx, sources)
+	if err != nil {
+		return nil, err
+	}
+	return &OneOffHandle{
+		TransferID: h.TransferID,
+		Code:       h.Code,
+		Ticket:     h.URL,
+		WaitFn:     h.Wait,
+		CloseFn:    h.Close,
+	}, nil
+}
+
 func (b *localBackend) JoinOneOff(ctx context.Context, codeOrTicket string, _ func(app.TransferProgressEvent)) (*app.ReceiveResult, error) {
 	approve := func(_ context.Context, _ protocol.Manifest, _ string, _ transport.PathType, _ int64) (string, bool, error) {
 		return "", true, nil
@@ -263,6 +283,10 @@ func (b *localBackend) AutostartEnabled() bool {
 
 func (b *localBackend) SetAutostart(enabled bool) error {
 	return setAutostart(enabled)
+}
+
+func (b *localBackend) RestartDaemon(_ context.Context) error {
+	return nil
 }
 
 func (b *localBackend) Close() error {
@@ -457,6 +481,59 @@ func (b *ipcBackend) HostOneOff(ctx context.Context, paths []string, compress bo
 	}, nil
 }
 
+func (b *ipcBackend) HostWebShare(ctx context.Context, paths []string) (*OneOffHandle, error) {
+	sources, err := buildPathSources(paths)
+	if err != nil {
+		return nil, err
+	}
+	dcfg, err := config.LoadDaemonConfig(b.configDir)
+	if err != nil {
+		dcfg = config.DefaultDaemonConfig()
+	}
+	tcfg := b.transferCfg(false)
+	tid := b.nextID("web-tx")
+	txCtx, txCancel := context.WithCancel(ctx)
+	sess, err := transfer.HostWebShare(txCtx, tcfg, dcfg.DeviceName, sources, nil)
+	if err != nil {
+		txCancel()
+		return nil, err
+	}
+	b.mu.Lock()
+	b.active[tid] = txCancel
+	b.mu.Unlock()
+	return &OneOffHandle{
+		TransferID: tid,
+		Code:       sess.Code,
+		Ticket:     sess.URL,
+		WaitFn: func(wctx context.Context) (*transfer.Result, error) {
+			defer func() {
+				b.mu.Lock()
+				delete(b.active, tid)
+				b.mu.Unlock()
+				txCancel()
+				_ = sess.Close()
+			}()
+			mergedCtx, cancel := context.WithCancel(txCtx)
+			defer cancel()
+			go func() {
+				select {
+				case <-wctx.Done():
+					cancel()
+				case <-mergedCtx.Done():
+				}
+			}()
+			return sess.Wait(mergedCtx)
+		},
+		CloseFn: func() error {
+			b.mu.Lock()
+			delete(b.active, tid)
+			b.mu.Unlock()
+			txCancel()
+			return sess.Close()
+		},
+	}, nil
+}
+
 func (b *ipcBackend) JoinOneOff(ctx context.Context, codeOrTicket string, onProgress func(app.TransferProgressEvent)) (*app.ReceiveResult, error) {
 	tcfg := b.transferCfg(false)
 	tid := b.nextID("oneoff-rx")
@@ -555,6 +632,29 @@ func (b *ipcBackend) AutostartEnabled() bool {
 
 func (b *ipcBackend) SetAutostart(enabled bool) error {
 	return setAutostart(enabled)
+}
+
+func (b *ipcBackend) RestartDaemon(ctx context.Context) error {
+	_ = b.client.Stop(ctx)
+	time.Sleep(400 * time.Millisecond)
+	bin, err := findDaemonBinary()
+	if err != nil {
+		return err
+	}
+	if err := exec.Command(bin, "daemon", "start").Run(); err != nil {
+		return fmt.Errorf("start daemon: %w", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		cctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		st, serr := b.client.Status(cctx)
+		cancel()
+		if serr == nil && st != nil && st.Running {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return errors.New("daemon did not come back up")
 }
 
 func (b *ipcBackend) Close() error {

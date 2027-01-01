@@ -57,6 +57,15 @@ android {
     namespace = "dev.pxr0.fto"
     compileSdk = 36
 
+    val configuredNdkVersion = System.getenv("ANDROID_NDK_HOME")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { file(it).name }
+        ?.takeIf { Regex("""^\d+\.\d+\.\d+.*""").matches(it) }
+    if (configuredNdkVersion != null) {
+        ndkVersion = configuredNdkVersion
+    }
+
     defaultConfig {
         applicationId = "dev.pxr0.fto"
         minSdk = 26
@@ -115,6 +124,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk {
+                debugSymbolLevel = "FULL"
+            }
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	desktopui "fto/desktop/ui"
+	"fto/internal/app"
 	"fto/internal/config"
 	"fto/internal/updater"
 	"github.com/egoist/mygo"
@@ -238,6 +240,14 @@ func main() {
 	mygo.App.OnActivate(func(_ bool) {
 		showMainWindow()
 	})
+	mygo.App.OnOpenFiles(func(paths []string) {
+		appUI.AddIncomingPaths(paths)
+		showMainWindow()
+	})
+	mygo.App.OnOpenFile(func(path string) {
+		appUI.AddIncomingPaths([]string{path})
+		showMainWindow()
+	})
 
 	var quitting atomic.Bool
 	appUI.SetRelaunchFunc(func() {
@@ -293,28 +303,108 @@ func main() {
 			n.Show()
 		})
 
-		menu := mygo.NewMenu([]*mygo.MenuItem{
-			{
-				Label: meta.openLabel,
-				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-					showMainWindow()
-				},
-			},
-			mygo.Separator(),
-			{
-				Label: meta.quitLabel,
-				Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-					quitting.Store(true)
-					mygo.App.Quit()
-				},
-			},
+		quickDropWin := mygo.NewWindow(mygo.WindowOptions{
+			Title:           meta.windowTitle + " Quick Drop",
+			Width:           340,
+			Height:          240,
+			MinWidth:        300,
+			MinHeight:       180,
+			Frameless:       true,
+			Panel:           true,
+			Hidden:          true,
+			BackgroundColor: "#050507",
+			Content:         ui.View(appUI.ViewQuickDrop),
 		})
-		mygo.NewTray(mygo.TrayOptions{
+		appUI.BindQuickDropWindow(quickDropWin)
+		quickDropWin.OnClose(func(e *mygo.CloseEvent) {
+			if !quitting.Load() {
+				e.PreventDefault()
+				quickDropWin.Hide()
+			}
+		})
+
+		buildTrayMenu := func(st app.StatusSnapshot, ps []app.PeerView) *mygo.Menu {
+			ranked := desktopui.RankTrayPeers(ps, 5)
+			statusLabel := "Offline"
+			if st.Running {
+				statusLabel = fmt.Sprintf("Online · %d peers", st.OnlinePeers)
+			}
+			items := []*mygo.MenuItem{
+				{
+					Label:    statusLabel,
+					Disabled: true,
+				},
+				{
+					Label: "Quick Drop…",
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						appUI.ToggleQuickDrop()
+					},
+				},
+				mygo.Separator(),
+			}
+			for _, p := range ranked {
+				peer := p
+				items = append(items, &mygo.MenuItem{
+					Label: peer.Name,
+					Submenu: []*mygo.MenuItem{
+						{
+							Label: "Send clipboard to " + peer.Name,
+							Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+								appUI.SendClipboardToPeerAsync(peer.ID)
+							},
+						},
+						{
+							Label: "Send files to " + peer.Name + "…",
+							Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+								appUI.SendFilesDialogToPeer(peer.ID)
+							},
+						},
+					},
+				})
+			}
+			if len(ranked) > 0 {
+				items = append(items, mygo.Separator())
+			}
+			items = append(items,
+				&mygo.MenuItem{
+					Label: meta.openLabel,
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						showMainWindow()
+					},
+				},
+				mygo.Separator(),
+				&mygo.MenuItem{
+					Label: meta.quitLabel,
+					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+						quitting.Store(true)
+						mygo.App.Quit()
+					},
+				},
+			)
+			return mygo.NewMenu(items)
+		}
+
+		tray, trayErr := mygo.NewTray(mygo.TrayOptions{
 			ID:      meta.trayID,
 			Icon:    desktopui.BrandIconPNG(32),
 			ToolTip: meta.windowTitle,
-			Menu:    menu,
+			Menu:    buildTrayMenu(app.StatusSnapshot{}, nil),
 		})
+		if trayErr != nil {
+			log.Printf("tray init: %v", trayErr)
+		} else {
+			tray.OnClick(func() {
+				appUI.ToggleQuickDrop()
+			})
+			tray.SetFileDropEnabled(true)
+			tray.OnFileDrop(func(files []string) {
+				appUI.AddIncomingPaths(files)
+				showMainWindow()
+			})
+			appUI.SetOnTrayChanged(func(st app.StatusSnapshot, ps []app.PeerView) {
+				tray.SetMenu(buildTrayMenu(st, ps))
+			})
+		}
 
 		appUI.Start(rootCtx)
 		if len(initialSendPaths) > 0 {

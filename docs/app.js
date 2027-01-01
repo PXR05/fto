@@ -2,6 +2,8 @@
   const repo = "PXR05/fto";
   const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
   const fallbackReleaseUrl = `https://github.com/${repo}/releases/latest`;
+  // TODO: replace with live Google Play Store URL once published
+  const playStoreUrl = "https://play.google.com/store/apps/details?id=dev.pxr0.fto";
 
   const splitEl = document.getElementById("dl-split");
   const heroBtn = document.getElementById("hero-dl-btn");
@@ -39,6 +41,7 @@
     deb: ".deb",
     rpm: ".rpm",
     appimage: "AppImage",
+    play: "Google Play",
     apk: "APK",
   };
   const pkgOptionsByOS = {
@@ -59,11 +62,14 @@
       { id: "ui", label: "UI" },
       { id: "binary", label: "CLI" },
     ],
-    android: [{ id: "apk", label: "APK" }],
+    android: [
+      { id: "play", label: "Google Play" },
+      { id: "apk", label: "APK" },
+    ],
   };
 
   function defaultPkgFor(os, distro) {
-    if (os === "android") return "apk";
+    if (os === "android") return "play";
     if (os === "linux") {
       if (["Ubuntu", "Debian", "Linux Mint", "Pop!_OS"].includes(distro)) return "deb";
       if (["Fedora", "openSUSE"].includes(distro)) return "rpm";
@@ -200,8 +206,25 @@
     });
 
     const isAndroid = state.os === "android";
-    if (archRow) archRow.hidden = false;
-    if (pkgRow) pkgRow.hidden = isAndroid;
+    const isPlayStore = isAndroid && state.pkg === "play";
+    if (archRow) archRow.hidden = isPlayStore;
+    if (pkgRow) pkgRow.hidden = false;
+
+    if (isPlayStore) {
+      heroBtn.setAttribute("href", playStoreUrl);
+      heroBtn.setAttribute("target", "_blank");
+      heroBtn.setAttribute("rel", "noopener noreferrer");
+      heroBtn.textContent = (userOverrode || state.detected)
+        ? "Download for Android (Google Play)"
+        : "Download";
+      if (assetNameEl) {
+        assetNameEl.textContent = "Google Play Store";
+      }
+      return;
+    }
+
+    heroBtn.removeAttribute("target");
+    heroBtn.removeAttribute("rel");
 
     let asset = resolveAsset(state.os, state.arch, state.pkg);
     let activePkg = state.pkg;

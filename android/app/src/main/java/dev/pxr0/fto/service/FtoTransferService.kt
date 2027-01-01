@@ -20,6 +20,7 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import dev.pxr0.fto.R
 import dev.pxr0.fto.MainActivity
 import dev.pxr0.fto.data.FtoRepository
 import dev.pxr0.fto.data.InboxItem
@@ -70,7 +71,7 @@ class FtoTransferService : Service() {
                 wakeupMode.value = true
                 startAsForeground(
                     buildIdleNotification("Checking for incoming transfers", channelId = CHANNEL_LISTENER),
-                    preferConnectedDevice = true
+                    preferConnectedDevice = false
                 )
             }
             ACTION_STOP_LISTENER -> {
@@ -229,9 +230,9 @@ class FtoTransferService : Service() {
         val repo = FtoRepository.get(applicationContext)
         val allow = repo.trustedSsids.value
         return when {
-            allow.isEmpty() -> "Ready to receive"
-            onTrustedWifi -> "Ready to receive on trusted Wi-Fi"
-            else -> "Paused outside trusted Wi-Fi"
+            allow.isEmpty() -> "Running in background"
+            onTrustedWifi -> "Active on trusted Wi-Fi"
+            else -> "Waiting for trusted Wi-Fi"
         }
     }
     private fun registerSsidWatcher() {
@@ -345,12 +346,19 @@ class FtoTransferService : Service() {
         channelId: String = CHANNEL_TRANSFERS
     ): Notification {
         val builder = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("fto")
+            .setSmallIcon(R.drawable.ic_stat_fto)
+            .setContentTitle("FTO")
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent())
+        if (channelId == CHANNEL_LISTENER) {
+            builder
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setSilent(true)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
+        }
         if (!cancelId.isNullOrEmpty()) {
             val cancelIntent = PendingIntent.getService(
                 this,
@@ -428,7 +436,7 @@ class FtoTransferService : Service() {
     companion object {
         private const val TAG = "FtoTransferService"
         private const val CHANNEL_TRANSFERS = "fto_transfers"
-        private const val CHANNEL_LISTENER = "fto_listener"
+        private const val CHANNEL_LISTENER = "fto_listener_v2"
         private const val CHANNEL_INBOX = "fto_inbox"
         private const val CHANNEL_COMPLETE = "fto_complete_v2"
         private const val CHANNEL_TRUST = "fto_trust"
@@ -512,6 +520,9 @@ class FtoTransferService : Service() {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_LISTENER, "Background listener", NotificationManager.IMPORTANCE_MIN).apply {
                     setShowBadge(false)
+                    enableLights(false)
+                    enableVibration(false)
+                    setSound(null, null)
                 }
             )
             nm.createNotificationChannel(

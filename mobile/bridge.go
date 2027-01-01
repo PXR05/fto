@@ -458,6 +458,29 @@ func (e *Engine) Prewarm() {
 	e.engine.Prewarm(e.activeContext())
 }
 
+func (e *Engine) HostWebShare(batch *TransferBatch) (string, error) {
+	if batch == nil || batch.Count() == 0 {
+		return "", errors.New("no files in batch")
+	}
+	handle, err := e.engine.HostWebShare(e.activeContext(), batch.snapshot())
+	if err != nil {
+		return "", err
+	}
+	go func() {
+		defer func() { _ = batch.Close() }()
+		_, _ = handle.Wait(e.activeContext())
+	}()
+	raw, err := json.Marshal(map[string]string{
+		"transfer_id": handle.TransferID,
+		"code":        handle.Code,
+		"url":         handle.URL,
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
 func (e *Engine) RegisterPushEndpoint(provider, endpoint string) error {
 	ctx, cancel := context.WithTimeout(e.activeContext(), 10*time.Second)
 	defer cancel()

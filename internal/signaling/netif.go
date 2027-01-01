@@ -223,3 +223,18 @@ func DirectIPs() []DirectIP {
 	}
 	return rankDirectIPs(primary, maxDirectIPs)
 }
+
+func DirectIPsForRelay() []DirectIP {
+	all := DirectIPs()
+	out := make([]DirectIP, 0, len(all))
+	for _, e := range all {
+		if e.IP == nil || e.IP.IsLinkLocalUnicast() || e.IP.IsLinkLocalMulticast() {
+			continue
+		}
+		if e.Kind == DirectIPP2P || IsP2PIP(e.IP) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}

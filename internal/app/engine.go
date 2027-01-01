@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"fto/internal/config"
@@ -91,6 +92,83 @@ func (s *OneOffSession) Close() error {
 	s.engine.daemon.UnregisterTransfer(s.TransferID)
 	s.cancel()
 	return s.host.Close()
+}
+
+type WebShareHandle struct {
+	TransferID string
+	Code       string
+	URL        string
+
+	engine    *Engine
+	session   *transfer.WebShareSession
+	ctx       context.Context
+	cancel    context.CancelFunc
+	closeCh   func()
+	closeOnce sync.Once
+}
+
+func (h *WebShareHandle) cleanup() {
+	h.closeOnce.Do(func() {
+		h.engine.daemon.UnregisterTransfer(h.TransferID)
+		h.cancel()
+		_ = h.session.Close()
+		if h.closeCh != nil {
+			h.closeCh()
+		}
+	})
+}
+
+func (h *WebShareHandle) Wait(ctx context.Context) (*transfer.Result, error) {
+	defer h.cleanup()
+	waitCtx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-ctx.Done():
+			cancel()
+		case <-waitCtx.Done():
+		}
+	}()
+	return h.session.Wait(waitCtx)
+}
+
+func (h *WebShareHandle) Close() error {
+	h.cleanup()
+	return nil
+}
+
+func (e *Engine) HostWebShare(ctx context.Context, sources []transfer.FileSource) (*WebShareHandle, error) {
+	if len(sources) == 0 {
+		return nil, errors.New("no sources provided")
+	}
+	txID := e.daemon.NextTransferID("web")
+	ch := make(chan transfer.Progress, 32)
+	rep := transfer.NewChannelReporter(ch)
+	var chOnce sync.Once
+	closeCh := func() { chOnce.Do(func() { close(ch) }) }
+	go func() {
+		for p := range ch {
+			e.daemon.PublishEvent(daemon.ProgressToEvent(txID, "send", "browser", p))
+		}
+	}()
+	tcfg := e.transferConfig(false)
+	sess, err := transfer.HostWebShare(ctx, tcfg, e.cfg.DeviceName, sources, rep)
+	if err != nil {
+		closeCh()
+		return nil, err
+	}
+	hCtx, hCancel := context.WithCancel(ctx)
+	e.daemon.RegisterTransfer(txID, hCancel)
+	return &WebShareHandle{
+		TransferID: txID,
+		Code:       sess.Code,
+		URL:        sess.URL,
+		engine:     e,
+		session:    sess,
+		ctx:        hCtx,
+		cancel:     hCancel,
+		closeCh:    closeCh,
+	}, nil
 }
 
 type Engine struct {

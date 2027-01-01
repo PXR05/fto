@@ -479,6 +479,7 @@ private fun SendTab(
     val onHostOneOff = remember(repo) { { compress: Boolean -> repo.startOneOffHost(compress) } }
     val onCancelOneOff = remember(repo) { { repo.cancelOneOffHost() } }
     val onCancelTransfer = remember(repo) { { id: String -> repo.cancelTransfer(id) } }
+    val onHostWebShare = remember(repo) { { repo.hostWebShare() } }
 
     SendScreen(
         selectedFiles = selectedFiles,
@@ -497,7 +498,8 @@ private fun SendTab(
         onSendToPeer = onSendToPeer,
         onHostOneOff = onHostOneOff,
         onCancelOneOff = onCancelOneOff,
-        onCancelTransfer = onCancelTransfer
+        onCancelTransfer = onCancelTransfer,
+        onHostWebShare = onHostWebShare
     )
 }
 
