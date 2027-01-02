@@ -256,6 +256,10 @@ func (e *Engine) Prewarm(ctx context.Context) {
 	e.daemon.Prewarm(ctx)
 }
 
+func (e *Engine) NotifyNetworkChange() {
+	e.daemon.NotifyNetworkChange()
+}
+
 func (e *Engine) RegisterPushEndpoint(ctx context.Context, provider, endpoint string) error {
 	return e.daemon.RegisterPushEndpoint(ctx, provider, endpoint)
 }

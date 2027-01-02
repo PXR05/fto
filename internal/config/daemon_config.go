@@ -21,6 +21,7 @@ const (
 
 type DaemonConfig struct {
 	DeviceName          string `json:"device_name"`
+	ListenHost          string `json:"listen_host,omitempty"`
 	ListenPort          int    `json:"listen_port"`
 	LANDiscoveryPort    int    `json:"lan_discovery_port"`
 	OutputDir           string `json:"output_dir"`

@@ -27,6 +27,7 @@ func TestDaemonPairingAutoAcceptInboxAndRejectUntrusted(t *testing.T) {
 
 	cfgA := config.DaemonConfig{
 		DeviceName:   "sender-a",
+		ListenHost:   "127.0.0.1",
 		ListenPort:   0,
 		OutputDir:    filepath.Join(dirA, "downloads"),
 		Policy:       config.PolicyAsk,
@@ -36,6 +37,7 @@ func TestDaemonPairingAutoAcceptInboxAndRejectUntrusted(t *testing.T) {
 	}
 	cfgB := config.DaemonConfig{
 		DeviceName:   "receiver-b",
+		ListenHost:   "127.0.0.1",
 		ListenPort:   0,
 		OutputDir:    outB,
 		Policy:       config.PolicyAsk,
@@ -200,6 +202,7 @@ func TestDaemonZeroSignalRequestsWhenNoSavedPeers(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.DaemonConfig{
 		DeviceName:   "idle-node",
+		ListenHost:   "127.0.0.1",
 		ListenPort:   0,
 		OutputDir:    filepath.Join(dir, "downloads"),
 		Policy:       config.PolicyAsk,
@@ -280,6 +283,7 @@ func TestDaemonOnDemandPresenceLookupOnPeersAndSend(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.DaemonConfig{
 		DeviceName:   "lookup-node",
+		ListenHost:   "127.0.0.1",
 		ListenPort:   0,
 		OutputDir:    filepath.Join(dir, "downloads"),
 		Policy:       config.PolicyAsk,

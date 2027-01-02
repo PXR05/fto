@@ -644,6 +644,14 @@ private fun formatTransferMetrics(t: TransferProgress): String = when {
         append(formatBytes(t.bytesTransferred))
         if (t.sha256.isNotEmpty()) append(" · ${shortHash(t.sha256)}")
     }
+    t.state == "reconnecting" -> buildString {
+        append("Reconnecting…")
+        if (t.totalBytes > 0L) append(" · ${formatBytes(t.bytesTransferred)} / ${formatBytes(t.totalBytes)}")
+    }
+    t.state == "resuming" -> buildString {
+        append("Resuming…")
+        if (t.totalBytes > 0L) append(" · ${formatBytes(t.bytesTransferred)} / ${formatBytes(t.totalBytes)}")
+    }
     t.error.isNotEmpty() -> t.error
     else -> buildString {
         if (t.peerName.isNotEmpty()) append("${t.peerName} · ")

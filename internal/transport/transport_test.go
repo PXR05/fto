@@ -20,6 +20,7 @@ func TestDirectQUICOverLoopback(t *testing.T) {
 	cfg.EnableLAN = false
 	cfg.EnableNATMap = false
 	cfg.IncludeLoopback = true
+	cfg.LoopbackOnly = true
 	cfg.GatherTimeout = 2 * time.Second
 
 	pc := NewPeerConnector(cfg, nil)
@@ -75,6 +76,7 @@ func TestICEHolePunchingAndQUICMutualTLS(t *testing.T) {
 	cfg.EnableNATMap = false
 	cfg.ForceICE = true
 	cfg.IncludeLoopback = true
+	cfg.LoopbackOnly = true
 	cfg.GatherTimeout = 2 * time.Second
 
 	pc := NewPeerConnector(cfg, nil)

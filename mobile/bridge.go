@@ -127,6 +127,18 @@ func (b *TransferBatch) AddFD(fd int, relPath string, size int64) error {
 	b.mu.Unlock()
 	return nil
 }
+func (b *TransferBatch) SetThumbnail(b64, mimeType string) error {
+	if _, normMIME, err := protocol.ValidateThumbnail(b64, mimeType); err != nil {
+		return err
+	} else {
+		b.mu.Lock()
+		if len(b.sources) > 0 {
+			b.sources[0].SetThumbnail(b64, normMIME)
+		}
+		b.mu.Unlock()
+	}
+	return nil
+}
 func (b *TransferBatch) Count() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -456,6 +468,9 @@ func (e *Engine) SendText(to, text string, isURL bool) (string, error) {
 
 func (e *Engine) Prewarm() {
 	e.engine.Prewarm(e.activeContext())
+}
+func (e *Engine) NotifyNetworkChange() {
+	e.engine.NotifyNetworkChange()
 }
 
 func (e *Engine) HostWebShare(batch *TransferBatch) (string, error) {

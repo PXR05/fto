@@ -27,7 +27,18 @@ func (a *App) viewIncomingToast() {
 		s.Gap(10),
 		styleItemMotion,
 	).Children(func() {
-		statusDot(colorAccent, 6)
+		if thumb := a.inboxThumb(it.ID); thumb != nil {
+			ui.Image(thumb).Style(
+				s.Width(28),
+				s.Height(28),
+				s.Radius(6),
+				s.BorderWidth(1),
+				s.BorderColor(colorLineStrong),
+				s.NoShrink(true),
+			)
+		} else {
+			statusDot(colorAccent, 6)
+		}
 		ui.Text(fmt.Sprintf("%s from %s", it.Name, it.PeerName)).Style(
 			s.Font(fontDisplay),
 			s.FontSize(13),
@@ -156,6 +167,12 @@ func (a *App) viewTransferRow(id string) {
 				if tr.State == "completed" {
 					return formatBytes(tr.BytesTransferred)
 				}
+				if tr.State == "reconnecting" {
+					return fmt.Sprintf("Reconnecting… (%s / %s)", formatBytes(tr.BytesTransferred), formatBytes(tr.TotalBytes))
+				}
+				if tr.State == "resuming" {
+					return fmt.Sprintf("Resuming… (%s / %s)", formatBytes(tr.BytesTransferred), formatBytes(tr.TotalBytes))
+				}
 				return fmt.Sprintf("%s / %s", formatBytes(tr.BytesTransferred), formatBytes(tr.TotalBytes))
 			}).Style(styleMonoDim, s.NoWrap(true), s.NoShrink(true))
 			ui.Show(func() bool {
@@ -191,10 +208,23 @@ func (a *App) viewInboxTile(slot *ui.Transition) {
 }
 
 func (a *App) viewInboxRow(it app.InboxItem) {
+	thumb := a.inboxThumb(it.ID)
 	ui.Column().Style(styleTileInner, s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(fmt.Sprintf("%s from %s", it.Name, it.PeerName)).Style(s.Font(fontDisplay), s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(colorInk), s.Grow(1), s.SingleLine(true))
-			ui.Text(formatBytes(it.TotalSize)).Style(styleMonoDim, s.NoWrap(true), s.NoShrink(true))
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+			if thumb != nil {
+				ui.Image(thumb).Style(
+					s.Width(44),
+					s.Height(44),
+					s.Radius(8),
+					s.BorderWidth(1),
+					s.BorderColor(colorLineStrong),
+					s.NoShrink(true),
+				)
+			}
+			ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+				ui.Text(fmt.Sprintf("%s from %s", it.Name, it.PeerName)).Style(s.Font(fontDisplay), s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(colorInk), s.SingleLine(true))
+				ui.Text(formatBytes(it.TotalSize)).Style(styleMonoDim, s.NoWrap(true), s.NoShrink(true))
+			})
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 			iconButton(iconCheck, 13, "Accept", func() {

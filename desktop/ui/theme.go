@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"fto/internal/config"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -302,9 +304,14 @@ func renderBrandImage(size int) *image.RGBA {
 		size = 16
 	}
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	isDev := config.IsDev()
 	bg := color.RGBA{0x09, 0x0a, 0x0c, 0xff}
 	ink := color.RGBA{0xf3, 0xf2, 0xee, 0xff}
 	accent := color.RGBA{0xd9, 0xff, 0x4d, 0xff}
+	if isDev {
+		bg = accent
+		ink = color.RGBA{0x09, 0x0a, 0x0c, 0xff}
+	}
 	draw.Draw(img, img.Bounds(), &image.Uniform{bg}, image.Point{}, draw.Src)
 
 	sc := func(v int) int { return v * size / 64 }
@@ -315,7 +322,9 @@ func renderBrandImage(size int) *image.RGBA {
 	fillRect(12, 12, 52, 20, ink)
 	fillRect(12, 20, 20, 52, ink)
 	fillRect(20, 28, 44, 36, ink)
-	fillRect(44, 44, 52, 52, accent)
+	if !isDev {
+		fillRect(44, 44, 52, 52, accent)
+	}
 	return img
 }
 

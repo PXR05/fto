@@ -232,9 +232,15 @@ class FtoRepository private constructor(private val context: Context) {
             )
             eng.setFileSinkProvider(safBridge.createFileSinkProvider())
             engine = eng
-            val net = NetworkInfoProvider(context) { json ->
-                runCatching { eng.setLocalInterfaces(json) }
-            }
+            val net = NetworkInfoProvider(
+                context = context,
+                onInterfacesChanged = { json ->
+                    runCatching { eng.setLocalInterfaces(json) }
+                },
+                onNetworkChanged = {
+                    notifyNetworkChange()
+                }
+            )
             networkProvider = net
             net.start()
             eng.start()
@@ -794,6 +800,16 @@ class FtoRepository private constructor(private val context: Context) {
         scope.launch {
             val eng = engine ?: return@launch
             runCatching { eng.prewarm() }
+        }
+    }
+
+    fun notifyNetworkChange() {
+        if (showcaseMode) return
+        val hasActive = _transfers.value.values.any { it.isActive }
+        if (!hasActive) return
+        scope.launch {
+            val eng = engine ?: return@launch
+            runCatching { eng.notifyNetworkChange() }
         }
     }
 

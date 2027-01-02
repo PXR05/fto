@@ -332,7 +332,11 @@ func (p *PeerConnector) HostSession(ctx context.Context) (*PendingHost, error) {
 
 	var directAddrs []string
 	if !p.cfg.ForceICE {
-		udpConn, err := net.ListenPacket("udp", ":0")
+		bindAddr := ":0"
+		if p.cfg.LoopbackOnly {
+			bindAddr = "127.0.0.1:0"
+		}
+		udpConn, err := net.ListenPacket("udp", bindAddr)
 		if err != nil {
 			return nil, fmt.Errorf("listen udp: %w", err)
 		}

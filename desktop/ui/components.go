@@ -108,7 +108,7 @@ func statusPill(label string, active bool) {
 
 func isTransferActive(state string) bool {
 	switch state {
-	case "transferring", "connecting", "waiting_for_peer", "handshaking":
+	case "transferring", "reconnecting", "resuming", "connecting", "waiting_for_peer", "handshaking":
 		return true
 	default:
 		return false

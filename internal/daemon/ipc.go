@@ -108,10 +108,12 @@ type InboxItem struct {
 	TotalSize   int64     `json:"total_size"`
 	IsArchive   bool      `json:"is_archive"`
 	EntryCount  int       `json:"entry_count,omitempty"`
-	PayloadType string    `json:"payload_type,omitempty"`
-	MIMEType    string    `json:"mime_type,omitempty"`
-	InlineText  string    `json:"inline_text,omitempty"`
-	ReceivedAt  time.Time `json:"received_at"`
+	PayloadType   string    `json:"payload_type,omitempty"`
+	MIMEType      string    `json:"mime_type,omitempty"`
+	InlineText    string    `json:"inline_text,omitempty"`
+	ThumbnailB64  string    `json:"thumbnail_b64,omitempty"`
+	ThumbnailMIME string    `json:"thumbnail_mime,omitempty"`
+	ReceivedAt    time.Time `json:"received_at"`
 }
 
 func ipcInfoPath(configDir string) string {

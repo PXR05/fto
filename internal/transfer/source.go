@@ -41,6 +41,10 @@ type TypedFileSink interface {
 	OpenTempTyped(relPath string, size int64, payloadType, mimeType string) (io.WriteCloser, int64, error)
 }
 
+type ThumbnailSource interface {
+	Thumbnail() (b64 string, mimeType string)
+}
+
 const MaxInlineTextBytes = 64 * 1024
 
 type TextSource struct {
@@ -115,12 +119,14 @@ func (p *PathFileSource) IsDir() bool                  { return p.isDir }
 func (p *PathFileSource) Open() (io.ReadCloser, error) { return os.Open(p.path) }
 
 type FDFileSource struct {
-	mu      sync.Mutex
-	file    *os.File
-	opened  bool
-	name    string
-	relPath string
-	size    int64
+	mu        sync.Mutex
+	file      *os.File
+	opened    bool
+	name      string
+	relPath   string
+	size      int64
+	thumbB64  string
+	thumbMIME string
 }
 
 func NewFDFileSource(fd int, relPath string, size int64) (*FDFileSource, error) {
@@ -153,6 +159,35 @@ func (f *FDFileSource) Name() string    { return f.name }
 func (f *FDFileSource) RelPath() string { return f.relPath }
 func (f *FDFileSource) Size() int64     { return f.size }
 func (f *FDFileSource) IsDir() bool     { return false }
+
+func (f *FDFileSource) SetThumbnail(b64, mimeType string) {
+	f.mu.Lock()
+	f.thumbB64 = b64
+	f.thumbMIME = mimeType
+	f.mu.Unlock()
+}
+
+func (f *FDFileSource) Thumbnail() (string, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.thumbB64, f.thumbMIME
+}
+
+func (f *FDFileSource) SeekStart() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.file == nil {
+		return errors.New("file descriptor already closed")
+	}
+	_, err := f.file.Seek(0, io.SeekStart)
+	return err
+}
+
+func (f *FDFileSource) File() *os.File {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.file
+}
 
 func (f *FDFileSource) Open() (io.ReadCloser, error) {
 	f.mu.Lock()
@@ -195,7 +230,7 @@ func (r *fdReadCloser) Read(p []byte) (int, error) {
 }
 
 func (r *fdReadCloser) Close() error {
-	return r.parent.Close()
+	return nil
 }
 
 type DirFileSink struct {
@@ -284,6 +319,21 @@ func (s *DirFileSink) Abort(_ string, tempWriter io.WriteCloser) error {
 	return nil
 }
 
+func extractSourceThumbnail(src FileSource) (string, string) {
+	ths, ok := src.(ThumbnailSource)
+	if !ok {
+		return "", ""
+	}
+	b64, tm := ths.Thumbnail()
+	if b64 == "" {
+		return "", ""
+	}
+	if _, normMIME, err := protocol.ValidateThumbnail(b64, tm); err == nil {
+		return b64, normMIME
+	}
+	return "", ""
+}
+
 func BuildManifestFromSources(sources []FileSource, chunkSize int, compress bool) (*protocol.Manifest, error) {
 	if len(sources) == 0 {
 		return nil, errors.New("no sources provided")
@@ -298,6 +348,8 @@ func BuildManifestFromSources(sources []FileSource, chunkSize int, compress bool
 			mt = strings.TrimSpace(mt[:idx])
 		}
 		inlineText := ""
+		resumable := false
+		var thumbB64, thumbMIME string
 		if ts, ok := src.(*TextSource); ok {
 			pt = ts.PayloadType()
 			mt = ts.MIMEType()
@@ -306,26 +358,60 @@ func BuildManifestFromSources(sources []FileSource, chunkSize int, compress bool
 			}
 		} else if ps, ok := src.(*PathFileSource); ok {
 			pt, mt = protocol.ClassifyFilePayload(ps.path)
+			resumable = true
+			if info, serr := os.Stat(ps.path); serr == nil {
+				h = sha256.New()
+				_, _ = fmt.Fprintf(h, "%s|%d|%d|", ps.Name(), info.Size(), info.ModTime().UnixNano())
+				if f, oerr := os.Open(ps.path); oerr == nil {
+					_, _ = io.CopyN(h, f, 64*1024)
+					_ = f.Close()
+				}
+			}
+			if pt == protocol.PayloadMedia && strings.HasPrefix(strings.ToLower(mt), "image/") {
+				if b64, outMIME, terr := protocol.GenerateThumbnail(ps.path, mt); terr == nil {
+					thumbB64, thumbMIME = b64, outMIME
+				}
+			}
+		} else if fds, ok := src.(*FDFileSource); ok {
+			if strings.HasPrefix(mt, "image/") || strings.HasPrefix(mt, "video/") {
+				pt = protocol.PayloadMedia
+			}
+			if f := fds.File(); f != nil {
+				if _, serr := f.Seek(0, io.SeekStart); serr == nil {
+					resumable = true
+					h = sha256.New()
+					_, _ = fmt.Fprintf(h, "%s|%d|", fds.Name(), fds.Size())
+					_, _ = io.CopyN(h, f, 64*1024)
+					_, _ = f.Seek(0, io.SeekStart)
+				}
+			}
 		} else if strings.HasPrefix(mt, "image/") || strings.HasPrefix(mt, "video/") {
 			pt = protocol.PayloadMedia
 		}
+		if thumbB64 == "" {
+			thumbB64, thumbMIME = extractSourceThumbnail(src)
+		}
 		return &protocol.Manifest{
-			TransferID:  hex.EncodeToString(h.Sum(nil))[:16],
-			Name:        src.Name(),
-			TotalSize:   src.Size(),
-			EntryCount:  1,
-			IsArchive:   false,
-			Compressed:  false,
-			Resumable:   false,
-			ChunkSize:   chunkSize,
-			PayloadType: pt,
-			MIMEType:    mt,
-			InlineText:  inlineText,
+			TransferID:    hex.EncodeToString(h.Sum(nil))[:16],
+			Name:          src.Name(),
+			TotalSize:     src.Size(),
+			EntryCount:    1,
+			IsArchive:     false,
+			Compressed:    false,
+			Resumable:     resumable,
+			ChunkSize:     chunkSize,
+			PayloadType:   pt,
+			MIMEType:      mt,
+			InlineText:    inlineText,
+			ThumbnailB64:  thumbB64,
+			ThumbnailMIME: thumbMIME,
 		}, nil
 	}
 
 	var totalSize int64
 	var entryCount int
+	var thumbB64, thumbMIME string
+	var firstImagePath, firstImageMIME string
 	h := sha256.New()
 	for _, src := range sources {
 		if src.IsDir() {
@@ -334,6 +420,21 @@ func BuildManifestFromSources(sources []FileSource, chunkSize int, compress bool
 		totalSize += src.Size()
 		entryCount++
 		_, _ = fmt.Fprintf(h, "%s|%d\n", src.RelPath(), src.Size())
+		if thumbB64 == "" {
+			thumbB64, thumbMIME = extractSourceThumbnail(src)
+		}
+		if firstImagePath == "" {
+			if ps, ok := src.(*PathFileSource); ok {
+				if pt, mt := protocol.ClassifyFilePayload(ps.path); pt == protocol.PayloadMedia && strings.HasPrefix(strings.ToLower(mt), "image/") {
+					firstImagePath, firstImageMIME = ps.path, mt
+				}
+			}
+		}
+	}
+	if thumbB64 == "" && firstImagePath != "" {
+		if b64, outMIME, terr := protocol.GenerateThumbnail(firstImagePath, firstImageMIME); terr == nil {
+			thumbB64, thumbMIME = b64, outMIME
+		}
 	}
 	name := sources[0].Name()
 	if len(sources) > 1 {
@@ -344,15 +445,17 @@ func BuildManifestFromSources(sources []FileSource, chunkSize int, compress bool
 		pt = protocol.PayloadFile
 	}
 	return &protocol.Manifest{
-		TransferID:  hex.EncodeToString(h.Sum(nil))[:16],
-		Name:        name,
-		TotalSize:   totalSize,
-		EntryCount:  entryCount,
-		IsArchive:   true,
-		Compressed:  compress,
-		Resumable:   false,
-		ChunkSize:   chunkSize,
-		PayloadType: pt,
+		TransferID:    hex.EncodeToString(h.Sum(nil))[:16],
+		Name:          name,
+		TotalSize:     totalSize,
+		EntryCount:    entryCount,
+		IsArchive:     true,
+		Compressed:    compress,
+		Resumable:     false,
+		ChunkSize:     chunkSize,
+		PayloadType:   pt,
+		ThumbnailB64:  thumbB64,
+		ThumbnailMIME: thumbMIME,
 	}, nil
 }
 
@@ -440,13 +543,20 @@ func StreamTarSources(ctx context.Context, sources []FileSource, compress bool, 
 }
 
 func (s *Sender) SendSources(ctx context.Context, session transport.Session, token string, sources []FileSource) (*Result, error) {
+	return s.SendSourcesWithManifest(ctx, session, token, sources, nil)
+}
+
+func (s *Sender) SendSourcesWithManifest(ctx context.Context, session transport.Session, token string, sources []FileSource, manifest *protocol.Manifest) (*Result, error) {
 	start := time.Now()
 	s.report(Progress{State: StatePreparing, PathType: session.PathType()})
 
-	manifest, err := BuildManifestFromSources(sources, s.cfg.ChunkSize, s.cfg.Compress)
-	if err != nil {
-		s.report(Progress{State: StateError, Error: err, PathType: session.PathType()})
-		return nil, err
+	var err error
+	if manifest == nil {
+		manifest, err = BuildManifestFromSources(sources, s.cfg.ChunkSize, s.cfg.Compress)
+		if err != nil {
+			s.report(Progress{State: StateError, Error: err, PathType: session.PathType()})
+			return nil, err
+		}
 	}
 
 	ctrl, err := session.OpenStream(ctx)
@@ -500,12 +610,49 @@ func (s *Sender) SendSources(ctx context.Context, session transport.Session, tok
 		return nil, err
 	}
 
-	if err := protocol.WriteFrame(ctrl, protocol.MsgResumeAck, protocol.ResumeAckPayload{Offset: 0}); err != nil {
+	var accept protocol.AcceptPayload
+	if err := env.Decode(&accept); err != nil {
+		return nil, fmt.Errorf("decode accept payload: %w", err)
+	}
+
+	var (
+		hasher          hash.Hash = sha256.New()
+		effectiveOffset int64
+		rc              io.ReadCloser
+	)
+	if !manifest.IsArchive && len(sources) == 1 {
+		if accept.ResumeOffset > 0 && accept.PartialSHA256 != "" {
+			if fds, ok := sources[0].(*FDFileSource); ok && fds.File() != nil {
+				if h, vok, verr := protocol.VerifyPrefixSHA256(fds.File(), accept.ResumeOffset, accept.PartialSHA256); verr == nil && vok {
+					hasher = h
+					effectiveOffset = accept.ResumeOffset
+				}
+			} else if ps, ok := sources[0].(*PathFileSource); ok {
+				if f, oerr := os.Open(ps.path); oerr == nil {
+					if h, vok, verr := protocol.VerifyPrefixSHA256(f, accept.ResumeOffset, accept.PartialSHA256); verr == nil && vok {
+						hasher = h
+						effectiveOffset = accept.ResumeOffset
+						rc = f
+					} else {
+						_ = f.Close()
+					}
+				}
+			}
+		}
+	}
+
+	if err := protocol.WriteFrame(ctrl, protocol.MsgResumeAck, protocol.ResumeAckPayload{Offset: effectiveOffset}); err != nil {
+		if rc != nil {
+			_ = rc.Close()
+		}
 		return nil, fmt.Errorf("send resume ack: %w", err)
 	}
 
 	dataStream, err := session.OpenStream(ctx)
 	if err != nil {
+		if rc != nil {
+			_ = rc.Close()
+		}
 		s.report(Progress{State: StateError, Error: err, Manifest: manifest, PathType: session.PathType()})
 		return nil, fmt.Errorf("open data stream: %w", err)
 	}
@@ -539,8 +686,8 @@ func (s *Sender) SendSources(ctx context.Context, session transport.Session, tok
 		}
 	}()
 
-	tracker := NewSpeedTracker(0)
-	var sentBytes int64
+	tracker := NewSpeedTracker(effectiveOffset)
+	sentBytes := effectiveOffset
 	reportTick := func(n int64) {
 		sentBytes += n
 		speed, eta := tracker.Update(sentBytes, manifest.TotalSize)
@@ -548,6 +695,7 @@ func (s *Sender) SendSources(ctx context.Context, session transport.Session, tok
 			State:            StateTransferring,
 			BytesTransferred: sentBytes,
 			TotalBytes:       manifest.TotalSize,
+			ResumedFrom:      effectiveOffset,
 			SpeedBytesPerSec: speed,
 			ETA:              eta,
 			Manifest:         manifest,
@@ -555,14 +703,27 @@ func (s *Sender) SendSources(ctx context.Context, session transport.Session, tok
 		})
 	}
 
+	if effectiveOffset > 0 {
+		s.report(Progress{
+			State:            StateResuming,
+			BytesTransferred: effectiveOffset,
+			TotalBytes:       manifest.TotalSize,
+			ResumedFrom:      effectiveOffset,
+			Manifest:         manifest,
+			PathType:         session.PathType(),
+		})
+	}
 	s.report(Progress{
-		State:      StateTransferring,
-		TotalBytes: manifest.TotalSize,
-		Manifest:   manifest,
-		PathType:   session.PathType(),
+		State:            StateTransferring,
+		BytesTransferred: effectiveOffset,
+		TotalBytes:       manifest.TotalSize,
+		ResumedFrom:      effectiveOffset,
+		Manifest:         manifest,
+		PathType:         session.PathType(),
 	})
 
-	var hasher hash.Hash = sha256.New()
+	stopWriteWatch := watchWriteCancel(txCtx, dataStream)
+
 	var streamErr error
 	writer := &countingWriter{
 		w:           io.MultiWriter(dataStream, hasher),
@@ -572,7 +733,17 @@ func (s *Sender) SendSources(ctx context.Context, session transport.Session, tok
 	}
 
 	if !manifest.IsArchive {
-		rc, openErr := sources[0].Open()
+		var openErr error
+		if rc == nil {
+			if effectiveOffset > 0 {
+				if fds, ok := sources[0].(*FDFileSource); ok && fds.File() != nil {
+					rc = &fdReadCloser{parent: fds}
+				}
+			}
+			if rc == nil {
+				rc, openErr = sources[0].Open()
+			}
+		}
 		if openErr != nil {
 			streamErr = openErr
 		} else {
@@ -603,14 +774,15 @@ func (s *Sender) SendSources(ctx context.Context, session transport.Session, tok
 		streamErr = StreamTarSources(txCtx, sources, manifest.Compressed, writer)
 	}
 
+	stopWriteWatch()
 	_ = dataStream.Close()
 
 	if streamErr != nil {
 		cancelMu.Lock()
 		isRemoteCancel := remoteCancelErr != nil
 		cancelMu.Unlock()
-		if errors.Is(streamErr, context.Canceled) || isRemoteCancel {
-			_ = protocol.WriteFrame(ctrl, protocol.MsgCancel, nil)
+		if errors.Is(streamErr, context.Canceled) || errors.Is(txCtx.Err(), context.Canceled) || isRemoteCancel {
+			flushCancelFrame(ctrl)
 			s.report(Progress{State: StateCancelled, BytesTransferred: sentBytes, TotalBytes: manifest.TotalSize, Manifest: manifest, PathType: session.PathType(), Error: context.Canceled})
 			return nil, context.Canceled
 		}
@@ -673,6 +845,7 @@ func (s *Sender) SendSources(ctx context.Context, session transport.Session, tok
 	return &Result{
 		Manifest:         *manifest,
 		BytesTransferred: sentBytes,
+		ResumedFrom:      effectiveOffset,
 		SHA256:           finalSHA,
 		PathType:         session.PathType(),
 		Duration:         time.Since(start),

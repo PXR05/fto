@@ -42,6 +42,8 @@ type TransferProgressEvent struct {
 	MIMEType         string  `json:"mime_type,omitempty"`
 	TextContent      string  `json:"text_content,omitempty"`
 	PeerTrustTier    string  `json:"peer_trust_tier,omitempty"`
+	ThumbnailB64     string  `json:"thumbnail_b64,omitempty"`
+	ThumbnailMIME    string  `json:"thumbnail_mime,omitempty"`
 	Error            string  `json:"error,omitempty"`
 }
 
@@ -161,6 +163,10 @@ func TransferStateString(s transfer.State) string {
 		return "waiting_approval"
 	case transfer.StateTransferring:
 		return "transferring"
+	case transfer.StateReconnecting:
+		return "reconnecting"
+	case transfer.StateResuming:
+		return "resuming"
 	case transfer.StateVerifying:
 		return "verifying"
 	case transfer.StateCompleted:
@@ -198,6 +204,10 @@ func ProgressToEvent(id, direction, peerName string, p transfer.Progress) Event 
 		ev.MIMEType = p.Manifest.MIMEType
 		if ev.TextContent == "" && p.Manifest.InlineText != "" {
 			ev.TextContent = p.Manifest.InlineText
+		}
+		if p.State == transfer.StateWaitingApproval {
+			ev.ThumbnailB64 = p.Manifest.ThumbnailB64
+			ev.ThumbnailMIME = p.Manifest.ThumbnailMIME
 		}
 	}
 	if p.Error != nil {

@@ -1,9 +1,12 @@
 package dev.pxr0.fto.data
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Base64
 
 @Immutable
 data class EngineStatus(
@@ -47,6 +50,8 @@ data class InboxItem(
     val payloadType: String = "",
     val mimeType: String = "",
     val inlineText: String = "",
+    val thumbnailB64: String = "",
+    val thumbnailMime: String = "",
     val receivedAt: String = ""
 )
 
@@ -57,6 +62,8 @@ private val ACTIVE_TRANSFER_STATES = setOf(
     "handshaking",
     "waiting_approval",
     "transferring",
+    "reconnecting",
+    "resuming",
     "verifying"
 )
 
@@ -206,6 +213,8 @@ object FtoJson {
                     payloadType = o.optString("payload_type"),
                     mimeType = o.optString("mime_type"),
                     inlineText = o.optString("inline_text"),
+                    thumbnailB64 = o.optString("thumbnail_b64"),
+                    thumbnailMime = o.optString("thumbnail_mime"),
                     receivedAt = o.optString("received_at")
                 )
             )
@@ -331,4 +340,54 @@ fun shortHash(h: String): String {
     val trimmed = h.trim()
     if (trimmed.length <= 16) return trimmed
     return "${trimmed.take(8)}...${trimmed.takeLast(8)}"
+}
+
+const val MAX_THUMBNAIL_BYTES = 16 * 1024
+const val MAX_THUMBNAIL_B64_LEN = ((MAX_THUMBNAIL_BYTES + 2) / 3) * 4
+
+fun validateThumbnailBytes(b64: String, mime: String): ByteArray? {
+    if (b64.isEmpty() || mime.isEmpty()) return null
+    val normalizedMime = mime.trim().lowercase()
+    if (normalizedMime != "image/jpeg" && normalizedMime != "image/webp") return null
+    if (b64.length > MAX_THUMBNAIL_B64_LEN) return null
+    val raw = try {
+        Base64.getDecoder().decode(b64)
+    } catch (_: IllegalArgumentException) {
+        return null
+    }
+    if (raw.isEmpty() || raw.size > MAX_THUMBNAIL_BYTES) return null
+    return when (normalizedMime) {
+        "image/jpeg" -> {
+            if (raw.size >= 3 &&
+                (raw[0].toInt() and 0xFF) == 0xFF &&
+                (raw[1].toInt() and 0xFF) == 0xD8 &&
+                (raw[2].toInt() and 0xFF) == 0xFF
+            ) raw else null
+        }
+        "image/webp" -> {
+            if (raw.size >= 12 &&
+                raw[0] == 'R'.code.toByte() &&
+                raw[1] == 'I'.code.toByte() &&
+                raw[2] == 'F'.code.toByte() &&
+                raw[3] == 'F'.code.toByte() &&
+                raw[8] == 'W'.code.toByte() &&
+                raw[9] == 'E'.code.toByte() &&
+                raw[10] == 'B'.code.toByte() &&
+                raw[11] == 'P'.code.toByte()
+            ) raw else null
+        }
+        else -> null
+    }
+}
+
+fun decodeThumbnailBitmap(b64: String, mime: String): Bitmap? {
+    val raw = validateThumbnailBytes(b64, mime) ?: return null
+    return runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, boundsOpts)
+        val w = boundsOpts.outWidth
+        val h = boundsOpts.outHeight
+        if (w <= 0 || h <= 0 || w > 512 || h > 512) return@runCatching null
+        BitmapFactory.decodeByteArray(raw, 0, raw.size)
+    }.getOrNull()
 }

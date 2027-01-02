@@ -48,6 +48,7 @@ type Config struct {
 	Compress            bool
 	ForceICE            bool
 	IncludeLoopback     bool
+	LoopbackOnly        bool
 }
 
 func Default() Config {

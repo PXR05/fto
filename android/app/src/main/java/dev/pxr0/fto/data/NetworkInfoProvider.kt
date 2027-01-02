@@ -11,7 +11,8 @@ import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 class NetworkInfoProvider(
     context: Context,
-    private val onInterfacesChanged: (String) -> Unit
+    private val onInterfacesChanged: (String) -> Unit,
+    private val onNetworkChanged: (() -> Unit)? = null
 ) {
     private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val trackedNetworks = ConcurrentHashMap.newKeySet<Network>()
@@ -20,10 +21,12 @@ class NetworkInfoProvider(
         override fun onAvailable(network: Network) {
             trackedNetworks.add(network)
             pushSnapshot()
+            if (registered) onNetworkChanged?.invoke()
         }
         override fun onLost(network: Network) {
             trackedNetworks.remove(network)
             pushSnapshot()
+            if (registered) onNetworkChanged?.invoke()
         }
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
             trackedNetworks.add(network)

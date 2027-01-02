@@ -106,7 +106,7 @@ func (a *App) viewReceive() {
 			bentoSideColumn(func() {
 				ui.Show(func() bool { return len(a.inbox.Get()) > 0 }, func() {
 					ui.Show(func() bool { return len(a.transfers.Get()) > 0 }, func() {
-						ui.Box().Style(s.Width(s.Fill), s.Height(148), s.NoShrink(true)).Children(func() {
+						ui.Box().Style(s.Width(s.Fill), s.Height(168), s.NoShrink(true)).Children(func() {
 							a.viewInboxTile(trMorphSecondary)
 						})
 					}, func() {

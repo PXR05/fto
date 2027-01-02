@@ -32,9 +32,11 @@ type Manifest struct {
 	Compressed  bool   `json:"compressed"`
 	Resumable   bool   `json:"resumable"`
 	ChunkSize   int    `json:"chunk_size"`
-	PayloadType string `json:"payload_type,omitempty"`
-	MIMEType    string `json:"mime_type,omitempty"`
-	InlineText  string `json:"inline_text,omitempty"`
+	PayloadType   string `json:"payload_type,omitempty"`
+	MIMEType      string `json:"mime_type,omitempty"`
+	InlineText    string `json:"inline_text,omitempty"`
+	ThumbnailB64  string `json:"thumbnail_b64,omitempty"`
+	ThumbnailMIME string `json:"thumbnail_mime,omitempty"`
 }
 
 func (m Manifest) EffectivePayloadType() string {
@@ -83,6 +85,17 @@ func IsSafeWebURL(raw string) bool {
 	return strings.TrimSpace(u.Host) != ""
 }
 
+func tryImageThumbnail(path, payloadType, mimeType string) (string, string) {
+	if payloadType != PayloadMedia || !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+		return "", ""
+	}
+	b64, outMIME, err := GenerateThumbnail(path, mimeType)
+	if err != nil {
+		return "", ""
+	}
+	return b64, outMIME
+}
+
 func BuildManifest(paths []string, chunkSize int, compress bool) (*Manifest, error) {
 	if len(paths) == 0 {
 		return nil, errors.New("no paths provided")
@@ -100,23 +113,27 @@ func BuildManifest(paths []string, chunkSize int, compress bool) (*Manifest, err
 				return nil, err
 			}
 			pt, mt := ClassifyFilePayload(p)
+			thumbB64, thumbMIME := tryImageThumbnail(p, pt, mt)
 			return &Manifest{
-				TransferID:  tid,
-				Name:        filepath.Base(p),
-				TotalSize:   info.Size(),
-				EntryCount:  1,
-				IsArchive:   false,
-				Compressed:  false,
-				Resumable:   true,
-				ChunkSize:   chunkSize,
-				PayloadType: pt,
-				MIMEType:    mt,
+				TransferID:    tid,
+				Name:          filepath.Base(p),
+				TotalSize:     info.Size(),
+				EntryCount:    1,
+				IsArchive:     false,
+				Compressed:    false,
+				Resumable:     true,
+				ChunkSize:     chunkSize,
+				PayloadType:   pt,
+				MIMEType:      mt,
+				ThumbnailB64:  thumbB64,
+				ThumbnailMIME: thumbMIME,
 			}, nil
 		}
 	}
 
 	var totalSize int64
 	var entryCount int
+	var firstImagePath, firstImageMIME string
 	h := sha256.New()
 	for _, p := range paths {
 		info, err := os.Stat(p)
@@ -142,6 +159,11 @@ func BuildManifest(paths []string, chunkSize int, compress bool) (*Manifest, err
 					totalSize += fi.Size()
 					entryCount++
 					_, _ = fmt.Fprintf(h, "%s|%d\n", cur, fi.Size())
+					if firstImagePath == "" {
+						if pt, mt := ClassifyFilePayload(cur); pt == PayloadMedia && strings.HasPrefix(strings.ToLower(mt), "image/") {
+							firstImagePath, firstImageMIME = cur, mt
+						}
+					}
 				}
 				return nil
 			})
@@ -152,6 +174,11 @@ func BuildManifest(paths []string, chunkSize int, compress bool) (*Manifest, err
 			totalSize += info.Size()
 			entryCount++
 			_, _ = fmt.Fprintf(h, "%s|%d\n", p, info.Size())
+			if firstImagePath == "" {
+				if pt, mt := ClassifyFilePayload(p); pt == PayloadMedia && strings.HasPrefix(strings.ToLower(mt), "image/") {
+					firstImagePath, firstImageMIME = p, mt
+				}
+			}
 		} else {
 			return nil, fmt.Errorf("unsupported file type for %q", p)
 		}
@@ -165,16 +192,22 @@ func BuildManifest(paths []string, chunkSize int, compress bool) (*Manifest, err
 	if entryCount <= 1 {
 		pt = PayloadFile
 	}
+	var thumbB64, thumbMIME string
+	if firstImagePath != "" {
+		thumbB64, thumbMIME = tryImageThumbnail(firstImagePath, PayloadMedia, firstImageMIME)
+	}
 	return &Manifest{
-		TransferID:  hex.EncodeToString(h.Sum(nil))[:16],
-		Name:        name,
-		TotalSize:   totalSize,
-		EntryCount:  entryCount,
-		IsArchive:   true,
-		Compressed:  compress,
-		Resumable:   false,
-		ChunkSize:   chunkSize,
-		PayloadType: pt,
+		TransferID:    hex.EncodeToString(h.Sum(nil))[:16],
+		Name:          name,
+		TotalSize:     totalSize,
+		EntryCount:    entryCount,
+		IsArchive:     true,
+		Compressed:    compress,
+		Resumable:     false,
+		ChunkSize:     chunkSize,
+		PayloadType:   pt,
+		ThumbnailB64:  thumbB64,
+		ThumbnailMIME: thumbMIME,
 	}, nil
 }
 

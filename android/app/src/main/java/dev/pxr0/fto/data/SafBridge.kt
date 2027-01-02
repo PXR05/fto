@@ -1,20 +1,28 @@
 package dev.pxr0.fto.data
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.Base64
+import android.util.Size
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import mobile.FileSinkProvider
 import mobile.FileSinkTarget
 import mobile.Mobile
 import mobile.TransferBatch
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.max
+import kotlin.math.roundToInt
 class SafBridge(private val context: Context) {
     private val pendingUris = ConcurrentHashMap<String, Uri>()
     fun resolveDocumentUris(uris: List<Uri>): List<SelectedFile> {
@@ -68,11 +76,112 @@ class SafBridge(private val context: Context) {
                 val fd = pfd.detachFd().toLong()
                 batch.addFD(fd, file.relPath, size)
             }
+            val firstMedia = files.firstOrNull { f ->
+                val mime = resolveMimeType(f.uri, f.name)
+                mime.startsWith("image/") || mime.startsWith("video/")
+            }
+            if (firstMedia != null) {
+                runCatching {
+                    val mime = resolveMimeType(firstMedia.uri, firstMedia.name)
+                    generateThumbnailBase64(firstMedia.uri, mime)?.let { (b64, outMime) ->
+                        batch.setThumbnail(b64, outMime)
+                    }
+                }
+            }
             return batch
         } catch (t: Throwable) {
             runCatching { batch.close() }
             throw t
         }
+    }
+
+    private fun resolveMimeType(uri: Uri, name: String): String {
+        val resolved = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        return if (!resolved.isNullOrBlank()) resolved.lowercase() else guessMimeType(name).lowercase()
+    }
+
+    fun generateThumbnailBase64(uri: Uri, mimeType: String): Pair<String, String>? {
+        val lowerMime = mimeType.lowercase()
+        if (!lowerMime.startsWith("image/") && !lowerMime.startsWith("video/")) return null
+
+        var source: Bitmap? = null
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                source = runCatching {
+                    context.contentResolver.loadThumbnail(uri, Size(256, 256), null)
+                }.getOrNull()
+            }
+            if (source == null) {
+                source = if (lowerMime.startsWith("video/")) {
+                    loadVideoFrameBitmap(uri)
+                } else {
+                    loadScaledImageBitmap(uri, 256)
+                }
+            }
+            val rawBmp = source ?: return null
+            val scaled = scaleDownToEdge(rawBmp, 256)
+            if (scaled !== rawBmp) {
+                rawBmp.recycle()
+                source = scaled
+            }
+            val out = ByteArrayOutputStream()
+            for (q in intArrayOf(72, 50, 35)) {
+                out.reset()
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, q, out)) continue
+                val bytes = out.toByteArray()
+                if (bytes.size <= MAX_THUMBNAIL_BYTES) {
+                    return Base64.encodeToString(bytes, Base64.NO_WRAP) to "image/jpeg"
+                }
+            }
+            return null
+        } finally {
+            runCatching { source?.recycle() }
+        }
+    }
+
+    private fun loadVideoFrameBitmap(uri: Uri): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(-1L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 256, 256)
+            } else {
+                retriever.getFrameAtTime()
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun loadScaledImageBitmap(uri: Uri, maxEdge: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return null
+        var sample = 1
+        while (max(w / sample, h / sample) > maxEdge * 2) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, opts)
+        }
+    }
+
+    private fun scaleDownToEdge(bmp: Bitmap, maxEdge: Int): Bitmap {
+        val w = bmp.width
+        val h = bmp.height
+        val longest = max(w, h)
+        if (longest <= maxEdge || w <= 0 || h <= 0) return bmp
+        val ratio = maxEdge.toFloat() / longest.toFloat()
+        val nw = (w * ratio).roundToInt().coerceAtLeast(1)
+        val nh = (h * ratio).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bmp, nw, nh, true)
     }
     fun createFileSinkProvider(): FileSinkProvider {
         return object : FileSinkProvider {

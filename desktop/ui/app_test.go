@@ -796,3 +796,29 @@ func TestQuickDropDispatchesAndDismisses(t *testing.T) {
 		t.Fatal("expected quick drop window to dismiss after drop")
 	}
 }
+
+func TestRenderBrandImageDevVsRelease(t *testing.T) {
+	orig := config.BuildChannel
+	defer func() { config.BuildChannel = orig }()
+
+	config.BuildChannel = "dev"
+	devImg := renderBrandImage(64)
+	if got := devImg.RGBAAt(2, 2); got.R != 0xd9 || got.G != 0xff || got.B != 0x4d {
+		t.Fatalf("expected lime dev background, got %+v", got)
+	}
+	if got := devImg.RGBAAt(16, 16); got.R != 0x09 || got.G != 0x0a || got.B != 0x0c {
+		t.Fatalf("expected dark dev F stroke, got %+v", got)
+	}
+	if got := devImg.RGBAAt(48, 48); got.R != 0xd9 || got.G != 0xff || got.B != 0x4d {
+		t.Fatalf("expected no dot in dev icon (background lime at 48,48), got %+v", got)
+	}
+
+	config.BuildChannel = "release"
+	relImg := renderBrandImage(64)
+	if got := relImg.RGBAAt(2, 2); got.R != 0x09 || got.G != 0x0a || got.B != 0x0c {
+		t.Fatalf("expected dark release background, got %+v", got)
+	}
+	if got := relImg.RGBAAt(48, 48); got.R != 0xd9 || got.G != 0xff || got.B != 0x4d {
+		t.Fatalf("expected lime dot in release icon at 48,48, got %+v", got)
+	}
+}

@@ -22,6 +22,7 @@ func startTestDaemon(t *testing.T, name string) (*Daemon, string, string) {
 	out := t.TempDir()
 	cfg := config.DefaultDaemonConfig()
 	cfg.DeviceName = name
+	cfg.ListenHost = "127.0.0.1"
 	cfg.ListenPort = 0
 	cfg.OutputDir = out
 	cfg.EnableLAN = false

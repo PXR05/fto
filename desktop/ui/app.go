@@ -1,18 +1,23 @@
 package desktopui
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	_ "image/jpeg"
 	"strings"
 	"sync"
 	"time"
 
 	"fto/internal/app"
 	"fto/internal/config"
+	"fto/internal/protocol"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	_ "golang.org/x/image/webp"
 )
 
 type App struct {
@@ -29,7 +34,8 @@ type App struct {
 	onQuickDropDismiss func()
 	readClipboard      func() (string, error)
 	seenInbox          map[string]struct{}
-	notifiedDone map[string]struct{}
+	inboxThumbs        map[string]*ui.Bitmap
+	notifiedDone       map[string]struct{}
 	activeOneOf    *OneOffHandle
 	oneOffGen      uint64
 	noticeTimer    *time.Timer
@@ -101,6 +107,7 @@ func NewApp(backend Backend) *App {
 	return &App{
 		backend:                backend,
 		seenInbox:              make(map[string]struct{}),
+		inboxThumbs:            make(map[string]*ui.Bitmap),
 		notifiedDone:           make(map[string]struct{}),
 		tab:                    ui.NewSignal("send"),
 		status:                 ui.NewSignal(app.StatusSnapshot{}),
@@ -330,12 +337,45 @@ func (a *App) handleEvent(ev app.Event) {
 	}
 }
 
+func decodeThumbnailBitmap(b64, mimeType string) *ui.Bitmap {
+	raw, _, err := protocol.ValidateThumbnail(b64, mimeType)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 512 || cfg.Height > 512 {
+		return nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil
+	}
+	return ui.NewBitmap(img)
+}
+
+func (a *App) inboxThumb(id string) *ui.Bitmap {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.inboxThumbs == nil {
+		return nil
+	}
+	return a.inboxThumbs[id]
+}
+
 func (a *App) applyInbox(items []app.InboxItem, notifyNew bool) {
 	var fresh []app.InboxItem
 	a.mu.Lock()
 	nextSeen := make(map[string]struct{}, len(items))
+	nextThumbs := make(map[string]*ui.Bitmap, len(items))
 	for _, it := range items {
 		nextSeen[it.ID] = struct{}{}
+		if it.ThumbnailB64 != "" {
+			if existing, ok := a.inboxThumbs[it.ID]; ok && existing != nil {
+				nextThumbs[it.ID] = existing
+			} else if bmp := decodeThumbnailBitmap(it.ThumbnailB64, it.ThumbnailMIME); bmp != nil {
+				nextThumbs[it.ID] = bmp
+			}
+		}
 		if notifyNew {
 			if _, ok := a.seenInbox[it.ID]; !ok {
 				fresh = append(fresh, it)
@@ -343,18 +383,18 @@ func (a *App) applyInbox(items []app.InboxItem, notifyNew bool) {
 		}
 	}
 	a.seenInbox = nextSeen
+	a.inboxThumbs = nextThumbs
 	notifyFn := a.onNotify
 	a.mu.Unlock()
 
 	a.post(func() {
 		a.inbox.Set(items)
 	})
-	if notifyFn != nil {
-		for _, it := range fresh {
-			notifyFn(
-				"Incoming from "+it.PeerName,
-				fmt.Sprintf("%s (%s)", it.Name, formatBytes(it.TotalSize)),
-			)
+	for _, it := range fresh {
+		title := "Incoming from " + it.PeerName
+		body := fmt.Sprintf("%s (%s)", it.Name, formatBytes(it.TotalSize))
+		if !notifyIncomingOffer(title, body, it.ThumbnailB64, it.ThumbnailMIME) && notifyFn != nil {
+			notifyFn(title, body)
 		}
 	}
 }
@@ -399,7 +439,8 @@ func inboxEqual(a, b []app.InboxItem) bool {
 		if a[i].ID != b[i].ID ||
 			a[i].PeerName != b[i].PeerName ||
 			a[i].Name != b[i].Name ||
-			a[i].TotalSize != b[i].TotalSize {
+			a[i].TotalSize != b[i].TotalSize ||
+			a[i].ThumbnailB64 != b[i].ThumbnailB64 {
 			return false
 		}
 	}

@@ -25,6 +25,7 @@ import dev.pxr0.fto.MainActivity
 import dev.pxr0.fto.data.FtoRepository
 import dev.pxr0.fto.data.InboxItem
 import dev.pxr0.fto.data.TransferProgress
+import dev.pxr0.fto.data.decodeThumbnailBitmap
 import dev.pxr0.fto.data.formatBytes
 import dev.pxr0.fto.data.formatSpeed
 import dev.pxr0.fto.util.isSafeWebUrl
@@ -275,12 +276,16 @@ class FtoTransferService : Service() {
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = updateTrustedWifiState(cm, network)
+            override fun onAvailable(network: Network) {
+                updateTrustedWifiState(cm, network)
+                FtoRepository.get(applicationContext).notifyNetworkChange()
+            }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 updateTrustedWifiState(cm, network, caps)
             }
             override fun onLost(network: Network) {
                 onTrustedWifi = FtoRepository.get(applicationContext).trustedSsids.value.isEmpty()
+                FtoRepository.get(applicationContext).notifyNetworkChange()
                 if (listenerMode.value) {
                     nm.notify(TRANSFER_NOTIFICATION_ID, buildIdleNotification(listenerSubtitle(), channelId = CHANNEL_LISTENER))
                 }
@@ -342,12 +347,16 @@ class FtoTransferService : Service() {
     private fun buildProgressNotification(t: TransferProgress): Notification {
         val title = if (t.direction == "send") "Sending ${t.fileName}" else "Receiving ${t.fileName}"
         val detail = buildString {
+            when (t.state) {
+                "reconnecting" -> append("Reconnecting… · ")
+                "resuming" -> append("Resuming… · ")
+            }
             append(formatBytes(t.bytesTransferred))
             if (t.totalBytes > 0L) {
                 append(" / ")
                 append(formatBytes(t.totalBytes))
             }
-            if (t.speedBps > 0.0) {
+            if (t.speedBps > 0.0 && t.state == "transferring") {
                 append(" · ")
                 append(formatSpeed(t.speedBps))
             }
@@ -425,7 +434,7 @@ class FtoTransferService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_INBOX)
+        val builder = NotificationCompat.Builder(this, CHANNEL_INBOX)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("Incoming from ${item.peerName}")
             .setContentText("${item.name} (${formatBytes(item.totalSize)})")
@@ -434,7 +443,16 @@ class FtoTransferService : Service() {
             .setContentIntent(openAppIntent())
             .addAction(0, "Accept", acceptIntent)
             .addAction(0, "Reject", rejectIntent)
-            .build()
+        val thumbBmp = decodeThumbnailBitmap(item.thumbnailB64, item.thumbnailMime)
+        if (thumbBmp != null) {
+            builder.setLargeIcon(thumbBmp)
+            builder.setStyle(
+                NotificationCompat.BigPictureStyle()
+                    .bigPicture(thumbBmp)
+                    .bigLargeIcon(null as Bitmap?)
+            )
+        }
+        return builder.build()
     }
     private fun openAppIntent(): PendingIntent {
         return PendingIntent.getActivity(

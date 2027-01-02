@@ -21,6 +21,33 @@ type deadlineSetter interface {
 	SetWriteDeadline(time.Time) error
 }
 
+func watchWriteCancel(ctx context.Context, dst any) func() {
+	ds, ok := dst.(deadlineSetter)
+	if !ok {
+		return func() {}
+	}
+	done := make(chan struct{})
+	var once sync.Once
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = ds.SetWriteDeadline(time.Now())
+		case <-done:
+		}
+	}()
+	return func() { once.Do(func() { close(done) }) }
+}
+
+func flushCancelFrame(ctrl io.ReadWriteCloser) {
+	_ = protocol.WriteFrame(ctrl, protocol.MsgCancel, nil)
+	_ = ctrl.Close()
+	if ds, ok := ctrl.(readDeadlineSetter); ok {
+		_ = ds.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	}
+	var drain [1]byte
+	_, _ = ctrl.Read(drain[:])
+}
+
 type Sender struct {
 	cfg        config.Config
 	reporter   Reporter
@@ -46,13 +73,20 @@ func (s *Sender) report(p Progress) {
 }
 
 func (s *Sender) Send(ctx context.Context, session transport.Session, token string, paths []string) (*Result, error) {
+	return s.SendWithManifest(ctx, session, token, paths, nil)
+}
+
+func (s *Sender) SendWithManifest(ctx context.Context, session transport.Session, token string, paths []string, manifest *protocol.Manifest) (*Result, error) {
 	start := time.Now()
 	s.report(Progress{State: StatePreparing, PathType: session.PathType()})
 
-	manifest, err := protocol.BuildManifest(paths, s.cfg.ChunkSize, s.cfg.Compress)
-	if err != nil {
-		s.report(Progress{State: StateError, Error: err, PathType: session.PathType()})
-		return nil, err
+	var err error
+	if manifest == nil {
+		manifest, err = protocol.BuildManifest(paths, s.cfg.ChunkSize, s.cfg.Compress)
+		if err != nil {
+			s.report(Progress{State: StateError, Error: err, PathType: session.PathType()})
+			return nil, err
+		}
 	}
 
 	ctrl, err := session.OpenStream(ctx)
@@ -189,6 +223,16 @@ func (s *Sender) Send(ctx context.Context, session transport.Session, token stri
 		})
 	}
 
+	if effectiveOffset > 0 {
+		s.report(Progress{
+			State:            StateResuming,
+			BytesTransferred: effectiveOffset,
+			TotalBytes:       manifest.TotalSize,
+			ResumedFrom:      effectiveOffset,
+			Manifest:         manifest,
+			PathType:         session.PathType(),
+		})
+	}
 	s.report(Progress{
 		State:            StateTransferring,
 		BytesTransferred: effectiveOffset,
@@ -197,6 +241,8 @@ func (s *Sender) Send(ctx context.Context, session transport.Session, token stri
 		Manifest:         manifest,
 		PathType:         session.PathType(),
 	})
+
+	stopWriteWatch := watchWriteCancel(txCtx, dataStream)
 
 	var streamErr error
 	writer := &countingWriter{
@@ -232,14 +278,15 @@ func (s *Sender) Send(ctx context.Context, session transport.Session, token stri
 		streamErr = protocol.StreamTar(txCtx, paths, manifest.Compressed, writer)
 	}
 
+	stopWriteWatch()
 	_ = dataStream.Close()
 
 	if streamErr != nil {
 		cancelMu.Lock()
 		isRemoteCancel := remoteCancelErr != nil
 		cancelMu.Unlock()
-		if errors.Is(streamErr, context.Canceled) || isRemoteCancel {
-			_ = protocol.WriteFrame(ctrl, protocol.MsgCancel, nil)
+		if errors.Is(streamErr, context.Canceled) || errors.Is(txCtx.Err(), context.Canceled) || isRemoteCancel {
+			flushCancelFrame(ctrl)
 			s.report(Progress{State: StateCancelled, BytesTransferred: sentBytes, TotalBytes: manifest.TotalSize, Manifest: manifest, PathType: session.PathType(), Error: context.Canceled})
 			return nil, context.Canceled
 		}

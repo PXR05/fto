@@ -62,12 +62,18 @@ type Daemon struct {
 
 	events *EventBus
 
-	mu               sync.Mutex
-	fileSinkProvider func() transfer.FileSink
-	inbox            map[string]*pendingInbox
-	activeTransfers  map[string]context.CancelFunc
-	seenTransfers    map[string]time.Time
-	lastPrewarm      time.Time
+	mu                sync.Mutex
+	fileSinkProvider  func() transfer.FileSink
+	inbox             map[string]*pendingInbox
+	activeTransfers   map[string]context.CancelFunc
+	activeSessions    map[string]transport.Session
+	seenTransfers     map[string]time.Time
+	resumeSlots       map[string]*resumeSlot
+	resumeGraceWindow time.Duration
+	resumeMaxAttempts int
+	resumeBackoffBase time.Duration
+	netChangeCh       chan struct{}
+	lastPrewarm       time.Time
 	trustMu          sync.Mutex
 	transferSeq      atomic.Uint64
 	signalConnected  atomic.Bool
@@ -105,11 +111,17 @@ func New(configDir string, cfg config.DaemonConfig) (*Daemon, error) {
 		store:            store,
 		mapper:           mapper,
 		events:           NewEventBus(),
-		inbox:            make(map[string]*pendingInbox),
-		activeTransfers:  make(map[string]context.CancelFunc),
-		seenTransfers:    make(map[string]time.Time),
-		peerStoreChanged: make(chan struct{}, 1),
-		stopCh:           make(chan struct{}),
+		inbox:             make(map[string]*pendingInbox),
+		activeTransfers:   make(map[string]context.CancelFunc),
+		activeSessions:    make(map[string]transport.Session),
+		seenTransfers:     make(map[string]time.Time),
+		resumeSlots:       make(map[string]*resumeSlot),
+		resumeGraceWindow: defaultResumeGraceWindow,
+		resumeMaxAttempts: defaultResumeMaxAttempts,
+		resumeBackoffBase: defaultResumeBackoffBase,
+		netChangeCh:       make(chan struct{}),
+		peerStoreChanged:  make(chan struct{}, 1),
+		stopCh:            make(chan struct{}),
 	}, nil
 }
 
@@ -119,20 +131,13 @@ func (d *Daemon) Start(parentCtx context.Context) error {
 	d.cancel = cancel
 	d.startedAt = time.Now().UTC()
 
-	udpConn, err := net.ListenPacket("udp", fmt.Sprintf(":%d", d.cfg.ListenPort))
+	udpConn, err := net.ListenPacket("udp", net.JoinHostPort(d.cfg.ListenHost, strconv.Itoa(d.cfg.ListenPort)))
 	if err != nil {
 		return fmt.Errorf("listen udp :%d: %w", d.cfg.ListenPort, err)
 	}
 	d.udpConn = udpConn
 	d.quicTr = &quic.Transport{Conn: udpConn}
-	ln, err := d.quicTr.ListenEarly(d.identity.ServerTLSConfigAnyClient(), &quic.Config{
-		MaxIdleTimeout:             config.DefaultIdleTimeout,
-		KeepAlivePeriod:            10 * time.Second,
-		InitialStreamReceiveWindow: 2 << 20,
-		MaxStreamReceiveWindow:     16 << 20,
-		MaxConnectionReceiveWindow: 32 << 20,
-		Allow0RTT:                  true,
-	})
+	ln, err := d.quicTr.ListenEarly(d.identity.ServerTLSConfigAnyClient(), transport.DefaultQUICConfig(false, config.DefaultIdleTimeout))
 	if err != nil {
 		_ = d.quicTr.Close()
 		_ = d.udpConn.Close()
@@ -450,7 +455,47 @@ func (d *Daemon) RegisterTransfer(id string, cancel context.CancelFunc) {
 func (d *Daemon) UnregisterTransfer(id string) {
 	d.mu.Lock()
 	delete(d.activeTransfers, id)
+	delete(d.activeSessions, id)
 	d.mu.Unlock()
+}
+
+func (d *Daemon) registerActiveSession(id string, sess transport.Session) {
+	if id == "" || sess == nil {
+		return
+	}
+	d.mu.Lock()
+	d.activeSessions[id] = sess
+	d.mu.Unlock()
+}
+
+func (d *Daemon) unregisterActiveSession(id string, sess transport.Session) {
+	d.mu.Lock()
+	if cur, ok := d.activeSessions[id]; ok && cur == sess {
+		delete(d.activeSessions, id)
+	}
+	d.mu.Unlock()
+}
+
+func (d *Daemon) NotifyNetworkChange() {
+	d.mu.Lock()
+	old := d.netChangeCh
+	d.netChangeCh = make(chan struct{})
+	hasActive := len(d.activeTransfers) > 0
+	parent := d.parentCtx
+	d.mu.Unlock()
+	if old != nil {
+		close(old)
+	}
+	if hasActive && parent != nil && parent.Err() == nil {
+		d.Prewarm(parent)
+	}
+}
+
+func (d *Daemon) netChangeSignal() <-chan struct{} {
+	d.mu.Lock()
+	ch := d.netChangeCh
+	d.mu.Unlock()
+	return ch
 }
 
 func (d *Daemon) CancelTransfer(id string) error {
@@ -1194,6 +1239,12 @@ func (d *Daemon) Close() error {
 		for _, cancel := range d.activeTransfers {
 			cancel()
 		}
+		for id, slot := range d.resumeSlots {
+			if slot.timer != nil {
+				slot.timer.Stop()
+			}
+			delete(d.resumeSlots, id)
+		}
 		d.mu.Unlock()
 		if d.ipcLn != nil {
 			_ = d.ipcLn.Close()
@@ -1233,6 +1284,9 @@ func (d *Daemon) listenAddrs() []string {
 		return nil
 	}
 	port := d.udpConn.LocalAddr().(*net.UDPAddr).Port
+	if d.cfg.ListenHost != "" {
+		return []string{net.JoinHostPort(d.cfg.ListenHost, strconv.Itoa(port))}
+	}
 	var out []string
 	d.mu.Lock()
 	if d.natLease != nil {
@@ -1346,36 +1400,84 @@ func (d *Daemon) receiveFromPeer(ctx context.Context, peer peers.Peer, sess tran
 	transferID := d.NextTransferID("rx")
 	txCtx, txCancel := context.WithCancel(ctx)
 	d.RegisterTransfer(transferID, txCancel)
+	d.registerActiveSession(transferID, sess)
 	defer func() {
+		d.unregisterActiveSession(transferID, sess)
 		d.UnregisterTransfer(transferID)
 		txCancel()
 	}()
 
 	tier := peer.EffectiveTrustTier()
-	rep, stopRep := d.startProgressForwarder(transferID, "receive", peer.Name, tier)
-	defer stopRep()
+	rep := &resumeAwareReporter{
+		d:         d,
+		uiID:      transferID,
+		direction: "receive",
+		peerName:  peer.Name,
+		tier:      tier,
+	}
+
+	var (
+		approvedMu        sync.Mutex
+		approved          bool
+		approvedResumable bool
+		approvedDestDir   string
+		approvedTID       string
+		fpHijackAttempt   bool
+	)
 
 	approve := func(actx context.Context, m protocol.Manifest, _ string, _ transport.PathType, _ int64) (string, bool, error) {
+		if slot, found, mismatch := d.matchResumeSlot(m.TransferID, peer.Fingerprint); found {
+			if mismatch {
+				approvedMu.Lock()
+				fpHijackAttempt = true
+				approvedMu.Unlock()
+				return "", false, errors.New("resume peer fingerprint mismatch")
+			}
+			rep.setUIID(slot.uiTransferID)
+			rep.setHoldErrors(true)
+			approvedMu.Lock()
+			approved = true
+			approvedResumable = m.Resumable && !m.IsArchive
+			approvedDestDir = slot.destDir
+			approvedTID = m.TransferID
+			approvedMu.Unlock()
+			return slot.destDir, true, nil
+		}
 		if !d.recordTransferID(m.TransferID) {
 			return "", false, nil
 		}
+		markApproved := func(dest string) {
+			if m.Resumable && !m.IsArchive {
+				rep.setHoldErrors(true)
+			}
+			approvedMu.Lock()
+			approved = true
+			approvedResumable = m.Resumable && !m.IsArchive
+			approvedDestDir = dest
+			approvedTID = m.TransferID
+			approvedMu.Unlock()
+		}
 		if tier == peers.TierSelf || tier == peers.TierTrusted || d.cfg.Policy == config.PolicyTrusted {
-			return filepath.Join(d.cfg.OutputDir, sanitizeDirName(peer.Name)), true, nil
+			dest := filepath.Join(d.cfg.OutputDir, sanitizeDirName(peer.Name))
+			markApproved(dest)
+			return dest, true, nil
 		}
 		reqID := fmt.Sprintf("in-%d", time.Now().UnixNano())
 		p := &pendingInbox{
 			item: InboxItem{
-				ID:          reqID,
-				PeerID:      peer.ID,
-				PeerName:    peer.Name,
-				Name:        m.Name,
-				TotalSize:   m.TotalSize,
-				IsArchive:   m.IsArchive,
-				EntryCount:  m.EntryCount,
-				PayloadType: string(m.EffectivePayloadType()),
-				MIMEType:    m.MIMEType,
-				InlineText:  m.InlineText,
-				ReceivedAt:  time.Now().UTC(),
+				ID:            reqID,
+				PeerID:        peer.ID,
+				PeerName:      peer.Name,
+				Name:          m.Name,
+				TotalSize:     m.TotalSize,
+				IsArchive:     m.IsArchive,
+				EntryCount:    m.EntryCount,
+				PayloadType:   string(m.EffectivePayloadType()),
+				MIMEType:      m.MIMEType,
+				InlineText:    m.InlineText,
+				ThumbnailB64:  m.ThumbnailB64,
+				ThumbnailMIME: m.ThumbnailMIME,
+				ReceivedAt:    time.Now().UTC(),
 			},
 			decisionCh: make(chan inboxDecision, 1),
 		}
@@ -1397,6 +1499,9 @@ func (d *Daemon) receiveFromPeer(ctx context.Context, peer peers.Peer, sess tran
 			if dest == "" {
 				dest = d.cfg.OutputDir
 			}
+			if dec.accept {
+				markApproved(dest)
+			}
 			return dest, dec.accept, nil
 		case <-actx.Done():
 			return "", false, actx.Err()
@@ -1405,7 +1510,45 @@ func (d *Daemon) receiveFromPeer(ctx context.Context, peer peers.Peer, sess tran
 		}
 	}
 
-	_, _ = transfer.NewReceiver(tcfg, approve, rep).WithFileSink(d.FileSink()).WithAllowOptimistic(tier == peers.TierSelf).Receive(txCtx, sess, expectedToken)
+	_, err := transfer.NewReceiver(tcfg, approve, rep).WithFileSink(d.FileSink()).WithAllowOptimistic(tier == peers.TierSelf).Receive(txCtx, sess, expectedToken)
+
+	approvedMu.Lock()
+	wasApproved := approved
+	wasResumable := approvedResumable
+	destDir := approvedDestDir
+	tid := approvedTID
+	wasHijack := fpHijackAttempt
+	approvedMu.Unlock()
+
+	if wasHijack {
+		return
+	}
+	if err == nil {
+		d.clearResumeSlot(tid)
+		return
+	}
+	stopping := false
+	select {
+	case <-d.stopCh:
+		stopping = true
+	default:
+	}
+	if wasApproved && wasResumable && !stopping && txCtx.Err() == nil && transfer.IsRetriableTransportError(err) {
+		last, _ := rep.snapshotLast()
+		d.parkResumeSlot(tid, peer.Fingerprint, destDir, rep.getUIID(), peer.Name, tier, last)
+		rep.publishDirect(transfer.Progress{
+			State:            transfer.StateReconnecting,
+			BytesTransferred: last.BytesTransferred,
+			TotalBytes:       last.TotalBytes,
+			Manifest:         last.Manifest,
+			PathType:         sess.PathType(),
+		})
+		return
+	}
+	d.clearResumeSlot(tid)
+	if _, held := rep.snapshotLast(); held != nil {
+		rep.publishDirect(*held)
+	}
 }
 
 func (d *Daemon) notifyPeerStoreChanged() {
@@ -1803,8 +1946,13 @@ func (d *Daemon) SendToPeer(ctx context.Context, req SendRequest) (*SendResponse
 	if len(req.Paths) == 0 {
 		return nil, errors.New("no files specified")
 	}
-	return d.runPeerSend(ctx, req.To, req.Compress, func(txCtx context.Context, sess transport.Session, token string, sender *transfer.Sender) (*transfer.Result, error) {
-		return sender.Send(txCtx, sess, token, req.Paths)
+	tcfg := d.transferConfig(req.Compress)
+	manifest, err := protocol.BuildManifest(req.Paths, tcfg.ChunkSize, tcfg.Compress)
+	if err != nil {
+		return nil, err
+	}
+	return d.runPeerSend(ctx, req.To, req.Compress, manifest, func(txCtx context.Context, sess transport.Session, token string, sender *transfer.Sender) (*transfer.Result, error) {
+		return sender.SendWithManifest(txCtx, sess, token, req.Paths, manifest)
 	})
 }
 
@@ -1820,8 +1968,13 @@ func (d *Daemon) SendSourcesToPeer(ctx context.Context, to string, sources []tra
 	if len(sources) == 0 {
 		return nil, errors.New("no sources specified")
 	}
-	return d.runPeerSend(ctx, to, compress, func(txCtx context.Context, sess transport.Session, token string, sender *transfer.Sender) (*transfer.Result, error) {
-		return sender.SendSources(txCtx, sess, token, sources)
+	tcfg := d.transferConfig(compress)
+	manifest, err := transfer.BuildManifestFromSources(sources, tcfg.ChunkSize, tcfg.Compress)
+	if err != nil {
+		return nil, err
+	}
+	return d.runPeerSend(ctx, to, compress, manifest, func(txCtx context.Context, sess transport.Session, token string, sender *transfer.Sender) (*transfer.Result, error) {
+		return sender.SendSourcesWithManifest(txCtx, sess, token, sources, manifest)
 	})
 }
 
@@ -1829,6 +1982,7 @@ func (d *Daemon) runPeerSend(
 	ctx context.Context,
 	to string,
 	compress bool,
+	manifest *protocol.Manifest,
 	sendFn func(context.Context, transport.Session, string, *transfer.Sender) (*transfer.Result, error),
 ) (*SendResponse, error) {
 	peer, ok := d.resolveSavedPeer(to)
@@ -1845,46 +1999,127 @@ func (d *Daemon) runPeerSend(
 	}()
 
 	tier := peer.EffectiveTrustTier()
-	rep, stopRep := d.startProgressForwarder(transferID, "send", peer.Name, tier)
-	defer stopRep()
+	resumable := manifest != nil && manifest.Resumable && !manifest.IsArchive
+	rep := &resumeAwareReporter{
+		d:          d,
+		uiID:       transferID,
+		direction:  "send",
+		peerName:   peer.Name,
+		tier:       tier,
+		holdErrors: resumable,
+	}
 
-	rep.Report(transfer.Progress{State: transfer.StatePreparing})
-	sess, token, cleanup, err := d.connectPeer(txCtx, peer, compress, true)
-	if err != nil {
-		rep.Report(transfer.Progress{State: transfer.StateError, Error: err})
-		return nil, err
+	maxAttempts := 0
+	if resumable {
+		maxAttempts = d.resumeMaxAttempts
+		if maxAttempts <= 0 {
+			maxAttempts = defaultResumeMaxAttempts
+		}
+	}
+	backoffBase := d.resumeBackoffBase
+	if backoffBase <= 0 {
+		backoffBase = defaultResumeBackoffBase
 	}
 
 	tcfg := d.transferConfig(compress)
-	optimistic := tier == peers.TierSelf
-	res, err := sendFn(txCtx, sess, token, transfer.NewSender(tcfg, rep).WithOptimistic(optimistic))
-	if err != nil && (errors.Is(err, transfer.ErrOptimisticRejected) || errors.Is(err, quic.Err0RTTRejected)) {
-		cleanup()
-		sess, token, cleanup, err = d.connectPeer(txCtx, peer, compress, false)
+	rep.Report(transfer.Progress{State: transfer.StatePreparing, Manifest: manifest})
+
+	var lastErr error
+	for attempt := 0; attempt <= maxAttempts; attempt++ {
+		if attempt > 0 {
+			last, _ := rep.snapshotLast()
+			rep.clearHeldError()
+			rep.publishDirect(transfer.Progress{
+				State:            transfer.StateReconnecting,
+				BytesTransferred: last.BytesTransferred,
+				TotalBytes:       manifest.TotalSize,
+				Manifest:         manifest,
+			})
+			delay := backoffBase << (attempt - 1)
+			if delay > defaultResumeBackoffMax {
+				delay = defaultResumeBackoffMax
+			}
+			netCh := d.netChangeSignal()
+			timer := time.NewTimer(delay)
+			select {
+			case <-txCtx.Done():
+				timer.Stop()
+				if lastErr == nil {
+					lastErr = txCtx.Err()
+				}
+				rep.publishDirect(transfer.Progress{State: transfer.StateCancelled, BytesTransferred: last.BytesTransferred, TotalBytes: manifest.TotalSize, Manifest: manifest, Error: txCtx.Err()})
+				return nil, txCtx.Err()
+			case <-d.stopCh:
+				timer.Stop()
+				return nil, context.Canceled
+			case <-netCh:
+				timer.Stop()
+			case <-timer.C:
+			}
+		}
+
+		allowEarly := attempt == 0 && tier == peers.TierSelf
+		sess, token, cleanup, err := d.connectPeer(txCtx, peer, compress, allowEarly)
 		if err != nil {
-			rep.Report(transfer.Progress{State: transfer.StateError, Error: err})
+			lastErr = err
+			if attempt < maxAttempts && txCtx.Err() == nil && !errors.Is(err, context.Canceled) {
+				continue
+			}
+			rep.publishDirect(transfer.Progress{State: transfer.StateError, Error: err, Manifest: manifest})
 			return nil, err
 		}
-		res, err = sendFn(txCtx, sess, token, transfer.NewSender(tcfg, rep).WithOptimistic(false))
-	}
-	defer cleanup()
-	if err != nil {
+		d.registerActiveSession(transferID, sess)
+
+		optimistic := attempt == 0 && tier == peers.TierSelf
+		res, err := sendFn(txCtx, sess, token, transfer.NewSender(tcfg, rep).WithOptimistic(optimistic))
+		if err != nil && attempt == 0 && (errors.Is(err, transfer.ErrOptimisticRejected) || errors.Is(err, quic.Err0RTTRejected)) {
+			d.unregisterActiveSession(transferID, sess)
+			cleanup()
+			sess, token, cleanup, err = d.connectPeer(txCtx, peer, compress, false)
+			if err != nil {
+				lastErr = err
+				if attempt < maxAttempts && txCtx.Err() == nil && !errors.Is(err, context.Canceled) {
+					continue
+				}
+				rep.publishDirect(transfer.Progress{State: transfer.StateError, Error: err, Manifest: manifest})
+				return nil, err
+			}
+			d.registerActiveSession(transferID, sess)
+			res, err = sendFn(txCtx, sess, token, transfer.NewSender(tcfg, rep).WithOptimistic(false))
+		}
+		d.unregisterActiveSession(transferID, sess)
+		cleanup()
+
+		if err == nil {
+			return &SendResponse{
+				TransferID: transferID,
+				PeerName:   peer.Name,
+				PathType:   res.PathType.String(),
+				BytesSent:  res.BytesTransferred,
+				SHA256:     res.SHA256,
+				DurationMs: res.Duration.Milliseconds(),
+			}, nil
+		}
+
+		lastErr = err
 		var appErr *quic.ApplicationError
 		if errors.As(err, &appErr) && appErr.ErrorCode == 2 {
 			err = fmt.Errorf("%s has not trusted this device yet", peer.Name)
-			rep.Report(transfer.Progress{State: transfer.StateError, Error: err})
+			rep.publishDirect(transfer.Progress{State: transfer.StateError, Error: err, Manifest: manifest})
 			return nil, err
+		}
+		if resumable && attempt < maxAttempts && txCtx.Err() == nil && transfer.IsRetriableTransportError(err) {
+			continue
+		}
+		if _, held := rep.snapshotLast(); held != nil {
+			rep.publishDirect(*held)
 		}
 		return nil, err
 	}
-	return &SendResponse{
-		TransferID: transferID,
-		PeerName:   peer.Name,
-		PathType:   res.PathType.String(),
-		BytesSent:  res.BytesTransferred,
-		SHA256:     res.SHA256,
-		DurationMs: res.Duration.Milliseconds(),
-	}, nil
+	if _, held := rep.snapshotLast(); held != nil {
+		rep.publishDirect(*held)
+	}
+	return nil, lastErr
 }
 
 func (d *Daemon) dialDirectRace(ctx context.Context, addrs []string, tlsConf *tls.Config, allowEarly bool) (transport.Session, error) {
@@ -1902,14 +2137,8 @@ func (d *Daemon) dialDirectRace(ctx context.Context, addrs []string, tlsConf *tl
 	for _, addr := range addrs {
 		addr := addr
 		go func() {
-			qcfg := &quic.Config{
-				MaxIdleTimeout:             config.DefaultIdleTimeout,
-				KeepAlivePeriod:            10 * time.Second,
-				InitialStreamReceiveWindow: 2 << 20,
-				MaxStreamReceiveWindow:     16 << 20,
-				MaxConnectionReceiveWindow: 32 << 20,
-				Allow0RTT:                  useEarly,
-			}
+			qcfg := transport.DefaultQUICConfig(false, config.DefaultIdleTimeout)
+			qcfg.Allow0RTT = useEarly
 			var (
 				conn *quic.Conn
 				err  error

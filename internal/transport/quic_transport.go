@@ -64,17 +64,21 @@ func (s *QUICSession) Close() error {
 	return s.closeErr
 }
 
-func defaultQUICConfig(overICE bool, idleTimeout time.Duration) *quic.Config {
+func DefaultQUICConfig(overICE bool, idleTimeout time.Duration) *quic.Config {
 	if idleTimeout <= 0 {
 		idleTimeout = 30 * time.Second
 	}
 	return &quic.Config{
 		MaxIdleTimeout:             idleTimeout,
-		KeepAlivePeriod:            10 * time.Second,
+		KeepAlivePeriod:            5 * time.Second,
 		DisablePathMTUDiscovery:    overICE,
 		InitialStreamReceiveWindow: 2 << 20,
 		MaxStreamReceiveWindow:     16 << 20,
 		MaxConnectionReceiveWindow: 32 << 20,
 		Allow0RTT:                  true,
 	}
+}
+
+func defaultQUICConfig(overICE bool, idleTimeout time.Duration) *quic.Config {
+	return DefaultQUICConfig(overICE, idleTimeout)
 }

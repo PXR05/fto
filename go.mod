@@ -15,7 +15,9 @@ require (
 	github.com/jackpal/go-nat-pmp v1.1.1
 	github.com/pion/ice/v4 v4.4.11
 	github.com/pion/stun/v4 v4.0.1
+	github.com/pion/webrtc/v4 v4.2.32
 	github.com/quic-go/quic-go v0.67.0
+	golang.org/x/image v0.49.0
 )
 
 require (
@@ -54,13 +56,11 @@ require (
 	github.com/pion/srtp/v3 v3.1.3 // indirect
 	github.com/pion/transport/v5 v5.1.7 // indirect
 	github.com/pion/turn/v5 v5.1.5 // indirect
-	github.com/pion/webrtc/v4 v4.2.32 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/sahilm/fuzzy v0.1.1 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	golang.org/x/crypto v0.61.0 // indirect
-	golang.org/x/image v0.49.0 // indirect
 	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca // indirect
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/net v0.65.0 // indirect

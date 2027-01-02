@@ -164,6 +164,10 @@ func (cliReporter) Report(p transfer.Progress) {
 			ui.FormatSpeed(p.SpeedBytesPerSec),
 			ui.FormatETA(p.ETA),
 		)
+	case transfer.StateReconnecting:
+		fmt.Printf("\r[%s] Reconnecting...                                   ", p.PathType.String())
+	case transfer.StateResuming:
+		fmt.Printf("\r[%s] Resuming from %s...                             ", p.PathType.String(), ui.FormatBytes(p.ResumedFrom))
 	case transfer.StateVerifying:
 		fmt.Printf("\r[%s] Verifying SHA-256...                              ", p.PathType.String())
 	case transfer.StateCompleted:

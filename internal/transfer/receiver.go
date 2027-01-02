@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"fto/internal/config"
@@ -19,6 +20,23 @@ import (
 
 type readDeadlineSetter interface {
 	SetReadDeadline(time.Time) error
+}
+
+func watchReadCancel(ctx context.Context, dst any) func() {
+	ds, ok := dst.(readDeadlineSetter)
+	if !ok {
+		return func() {}
+	}
+	done := make(chan struct{})
+	var once sync.Once
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = ds.SetReadDeadline(time.Now())
+		case <-done:
+		}
+	}()
+	return func() { once.Do(func() { close(done) }) }
 }
 
 type ApproveFunc func(ctx context.Context, m protocol.Manifest, remoteAddr string, pathType transport.PathType, resumeOffset int64) (destDir string, accept bool, err error)
@@ -94,6 +112,7 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 	}
 
 	manifest := hello.Manifest
+	protocol.SanitizeManifestThumbnail(&manifest)
 	safeName, err := protocol.SanitizeFilename(manifest.Name)
 	if err != nil {
 		_ = protocol.WriteFrame(ctrl, protocol.MsgError, protocol.ErrorPayload{Message: err.Error()})
@@ -197,6 +216,16 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		})
 	}
 
+	if effectiveOffset > 0 {
+		r.report(Progress{
+			State:            StateResuming,
+			BytesTransferred: effectiveOffset,
+			TotalBytes:       manifest.TotalSize,
+			ResumedFrom:      effectiveOffset,
+			Manifest:         &manifest,
+			PathType:         session.PathType(),
+		})
+	}
 	r.report(Progress{
 		State:            StateTransferring,
 		BytesTransferred: effectiveOffset,
@@ -205,6 +234,8 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		Manifest:         &manifest,
 		PathType:         session.PathType(),
 	})
+
+	stopReadWatch := watchReadCancel(ctx, dataStream)
 
 	var (
 		hasher     = sha256.New()
@@ -344,6 +375,7 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		streamErr = protocol.ExtractTar(ctx, tee, manifest.Compressed, extractDir, reportTick)
 	}
 
+	stopReadWatch()
 	if streamErr != nil {
 		if useSink && sinkWriter != nil {
 			_ = r.sink.Abort(safeName, sinkWriter)
@@ -351,7 +383,10 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 		if extractDir != "" {
 			_ = os.RemoveAll(extractDir)
 		}
-		if errors.Is(streamErr, context.Canceled) {
+		if errors.Is(streamErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			if partPath != "" {
+				_ = os.Remove(partPath)
+			}
 			_ = protocol.WriteFrame(ctrl, protocol.MsgCancel, nil)
 			r.report(Progress{State: StateCancelled, BytesTransferred: receivedBytes, TotalBytes: manifest.TotalSize, Manifest: &manifest, PathType: session.PathType(), Error: context.Canceled})
 			return nil, context.Canceled
@@ -372,6 +407,9 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 	var compRes frameResult
 	select {
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.Canceled) && partPath != "" {
+			_ = os.Remove(partPath)
+		}
 		return nil, ctx.Err()
 	case compRes = <-ctrlCh:
 	}
@@ -391,6 +429,9 @@ func (r *Receiver) Receive(ctx context.Context, session transport.Session, expec
 	if compEnv.Type == protocol.MsgCancel {
 		if useSink && sinkWriter != nil {
 			_ = r.sink.Abort(safeName, sinkWriter)
+		}
+		if partPath != "" {
+			_ = os.Remove(partPath)
 		}
 		if extractDir != "" {
 			_ = os.RemoveAll(extractDir)

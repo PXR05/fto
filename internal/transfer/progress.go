@@ -1,9 +1,15 @@
 package transfer
 
 import (
+	"context"
 	"errors"
+	"io"
+	"net"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/quic-go/quic-go"
 
 	"fto/internal/protocol"
 	"fto/internal/transport"
@@ -16,6 +22,61 @@ var (
 	ErrOptimisticRejected = errors.New("optimistic_rejected")
 )
 
+func IsRetriableTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) ||
+		errors.Is(err, ErrTransferRejected) ||
+		errors.Is(err, ErrInvalidToken) ||
+		errors.Is(err, ErrChecksumMismatch) ||
+		errors.Is(err, ErrOptimisticRejected) ||
+		errors.Is(err, quic.Err0RTTRejected) {
+		return false
+	}
+	var appErr *quic.ApplicationError
+	if errors.As(err, &appErr) {
+		return appErr.ErrorCode != 2
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var idleErr *quic.IdleTimeoutError
+	if errors.As(err, &idleErr) {
+		return true
+	}
+	var trErr *quic.TransportError
+	if errors.As(err, &trErr) {
+		return true
+	}
+	var srErr *quic.StatelessResetError
+	if errors.As(err, &srErr) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"eof",
+		"connection reset",
+		"broken pipe",
+		"use of closed network connection",
+		"network is unreachable",
+		"no route to host",
+		"stream reset",
+		"canceled by remote",
+		"timeout",
+		"closed",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 type State int
 
 const (
@@ -25,6 +86,8 @@ const (
 	StateHandshaking
 	StateWaitingApproval
 	StateTransferring
+	StateReconnecting
+	StateResuming
 	StateVerifying
 	StateCompleted
 	StateRejected

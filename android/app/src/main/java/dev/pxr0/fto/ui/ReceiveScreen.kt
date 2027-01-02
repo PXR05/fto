@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,10 +38,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -50,7 +56,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.pxr0.fto.data.InboxItem
 import dev.pxr0.fto.data.TransferProgress
+import dev.pxr0.fto.data.decodeThumbnailBitmap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import dev.pxr0.fto.data.formatBytes
 import dev.pxr0.fto.ui.components.CodeInputRow
 import dev.pxr0.fto.ui.components.FtoDivider
@@ -180,6 +189,19 @@ fun ReceiveScreen(
                         items(inbox, key = { it.id }, contentType = { "inbox" }) { item ->
                             val onAccept = remember(item.id, onRespondInbox) { { onRespondInbox(item.id, true) } }
                             val onReject = remember(item.id, onRespondInbox) { { onRespondInbox(item.id, false) } }
+                            val thumbBitmap by produceState<ImageBitmap?>(
+                                initialValue = null,
+                                key1 = item.id,
+                                key2 = item.thumbnailB64
+                            ) {
+                                value = if (item.thumbnailB64.isEmpty()) {
+                                    null
+                                } else {
+                                    withContext(Dispatchers.Default) {
+                                        decodeThumbnailBitmap(item.thumbnailB64, item.thumbnailMime)?.asImageBitmap()
+                                    }
+                                }
+                            }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -193,28 +215,48 @@ fun ReceiveScreen(
                                     )
                                     .padding(vertical = 8.dp)
                             ) {
-                                Text(
-                                    text = item.peerName,
-                                    fontFamily = FontSatoshi,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp,
-                                    color = FtoColors.Ink
-                                )
-                                val meta = remember(item.name, item.totalSize, item.isArchive, item.entryCount) {
-                                    buildString {
-                                        append("${item.name} · ${formatBytes(item.totalSize)}")
-                                        if (item.isArchive && item.entryCount > 0) append(" · ${item.entryCount} files")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val bmp = thumbBitmap
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp,
+                                            contentDescription = item.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(1.dp, FtoColors.LineStrong, RoundedCornerShape(10.dp))
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.peerName,
+                                            fontFamily = FontSatoshi,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            color = FtoColors.Ink
+                                        )
+                                        val meta = remember(item.name, item.totalSize, item.isArchive, item.entryCount) {
+                                            buildString {
+                                                append("${item.name} · ${formatBytes(item.totalSize)}")
+                                                if (item.isArchive && item.entryCount > 0) append(" · ${item.entryCount} files")
+                                            }
+                                        }
+                                        Text(
+                                            text = meta,
+                                            fontFamily = FontMono,
+                                            fontSize = 11.sp,
+                                            letterSpacing = MonoTracking,
+                                            color = FtoColors.Muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
-                                Text(
-                                    text = meta,
-                                    fontFamily = FontMono,
-                                    fontSize = 11.sp,
-                                    letterSpacing = MonoTracking,
-                                    color = FtoColors.Muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),

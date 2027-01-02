@@ -41,6 +41,7 @@ func TestDaemonSSEAndCancelTransfer(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.DefaultDaemonConfig()
 	cfg.DeviceName = "sse-test"
+	cfg.ListenHost = "127.0.0.1"
 	cfg.ListenPort = 0
 	cfg.EnableLAN = false
 	cfg.EnableNATMap = false

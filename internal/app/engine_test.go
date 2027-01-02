@@ -18,6 +18,7 @@ func TestEngineLifecycleAndOneOffTransfer(t *testing.T) {
 
 	cfgA := config.DefaultDaemonConfig()
 	cfgA.DeviceName = "engine-a"
+	cfgA.ListenHost = "127.0.0.1"
 	cfgA.ListenPort = 0
 	cfgA.EnableLAN = false
 	cfgA.EnableNATMap = false
@@ -25,6 +26,7 @@ func TestEngineLifecycleAndOneOffTransfer(t *testing.T) {
 
 	cfgB := config.DefaultDaemonConfig()
 	cfgB.DeviceName = "engine-b"
+	cfgB.ListenHost = "127.0.0.1"
 	cfgB.ListenPort = 0
 	cfgB.EnableLAN = false
 	cfgB.EnableNATMap = false
